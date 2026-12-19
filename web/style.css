@@ -403,6 +403,33 @@ details.dbg-msg > summary::-webkit-details-marker { display: none; }
 .dbg-params .k { color: var(--text-3); min-width: 90px; }
 .dbg-params .v { color: var(--text); word-break: break-all; }
 
+/* 调试面板：常驻开关激活态 */
+button.ghost.active { color: var(--accent); border-color: var(--accent); }
+
+/* 聚合分块 */
+.dbg-seg { padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.dbg-seg:last-child { border-bottom: none; }
+.dbg-seg-title { font-size: 11px; color: var(--text-3); margin-bottom: 4px; }
+.dbg-seg .dbg-pre { padding: 0; max-height: 220px; }
+.dbg-seg-thinking { background: var(--panel-2); }
+.dbg-usage { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.dbg-usage .urow { display: flex; gap: 8px; }
+.dbg-usage .k { color: var(--text-3); min-width: 56px; }
+.dbg-usage .v { color: var(--text); word-break: break-all; }
+
+/* 原始 SSE 帧折叠 */
+details.dbg-raw-frames { border-top: 1px solid var(--border); }
+details.dbg-raw-frames > summary {
+  cursor: pointer; padding: 8px 10px; font-size: 11px; color: var(--text-3); list-style: none;
+}
+details.dbg-raw-frames > summary::before { content: "▸"; color: var(--text-3); }
+details.dbg-raw-frames[open] > summary::before { content: "▾"; }
+details.dbg-raw-frames > summary::-webkit-details-marker { display: none; }
+details.dbg-raw-frames .dbg-pre { padding: 0 10px 10px; }
+
+/* 响应块：聚合/原始切换按钮激活态 */
+.dbg-block-head button.active { color: var(--accent); border-color: var(--accent); }
+
 @media (max-width: 860px) {
   .debug-panel { position: fixed; right: 0; top: 0; bottom: 0; width: 84vw; max-width: 84vw; z-index: 40; box-shadow: -8px 0 24px rgba(0,0,0,.5); }
 }

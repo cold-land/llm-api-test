@@ -194,7 +194,7 @@ const state = {
   liveModels: null,      // 上游实时模型 id 列表；null=未拉取/失败回退目录，[]=成功但为空
   liveNote: "",          // 实时拉取状态文案
   debugRecords: [],      // 调试报文记录（会话内存，不写 localStorage，刷新即清空）
-  debugPanel: { open: false, index: -1, width: 380 },
+  debugPanel: { open: false, index: -1, width: 380, view: "agg" }, // view: agg | raw
 };
 
 // ===== 目录加载（浏览器 localStorage 缓存 + 后端快照）=====
@@ -999,6 +999,58 @@ function buildRequestBlock(rec) {
   return block;
 }
 
+// 从原始响应（SSE 帧或非流式裸 JSON）聚合出正文 / 思考 / tokens
+function parseDebugResponse(raw) {
+  const out = { answer: "", thinking: "", usage: null, frames: [] };
+  const consume = (chunk) => {
+    if (!chunk || typeof chunk !== "object") return;
+    const choice = chunk.choices?.[0];
+    const delta = choice?.delta || choice?.message || {};
+    if (typeof delta.content === "string") out.answer += delta.content;
+    const r = delta.reasoning_content ?? delta.reasoning;
+    if (typeof r === "string") out.thinking += r;
+    if (chunk.usage) out.usage = chunk.usage;
+  };
+  const lines = String(raw || "").split("\n");
+  let sawData = false;
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t.startsWith("data:")) continue;
+    sawData = true;
+    const data = t.slice(5).trim();
+    if (!data || data === "[DONE]") continue;
+    out.frames.push(line);
+    try { consume(JSON.parse(data)); } catch {}
+  }
+  if (!sawData) {
+    try { consume(JSON.parse(raw)); } catch {}
+  }
+  return out;
+}
+
+function usageRows(usage) {
+  if (!usage || typeof usage !== "object") return [];
+  const detail = usage.completion_tokens_details || {};
+  const promptDetail = usage.prompt_tokens_details || {};
+  const rows = [
+    ["输入", usage.prompt_tokens],
+    ["输出", usage.completion_tokens],
+    ["合计", usage.total_tokens],
+    ["思考", detail.reasoning_tokens ?? usage.reasoning_tokens],
+    ["缓存", promptDetail.cached_tokens ?? usage.cached_tokens],
+  ];
+  return rows.filter(([, v]) => v != null && v !== "");
+}
+
+function makeSeg(title, text) {
+  const seg = document.createElement("div");
+  seg.className = "dbg-seg";
+  const st = document.createElement("div"); st.className = "dbg-seg-title"; st.textContent = title;
+  const pre = document.createElement("pre"); pre.className = "dbg-pre"; pre.textContent = text;
+  seg.appendChild(st); seg.appendChild(pre);
+  return seg;
+}
+
 function buildResponseBlock(rec) {
   const block = document.createElement("div");
   block.className = "dbg-block";
@@ -1008,19 +1060,72 @@ function buildResponseBlock(rec) {
   const tag = document.createElement("span"); tag.className = "dbg-tag";
   tag.textContent = String(rec.response.status ?? "-");
   const spacer = document.createElement("span"); spacer.className = "spacer";
+
+  const parsed = parseDebugResponse(rec.response.raw);
+  const aggregated = parsed.answer || parsed.thinking || parsed.usage;
+
+  const segAgg = document.createElement("button");
+  segAgg.type = "button"; segAgg.textContent = "聚合";
+  const segRaw = document.createElement("button");
+  segRaw.type = "button"; segRaw.textContent = "原始";
+  const syncSeg = () => {
+    segAgg.classList.toggle("active", state.debugPanel.view === "agg");
+    segRaw.classList.toggle("active", state.debugPanel.view === "raw");
+  };
+  segAgg.addEventListener("click", () => { state.debugPanel.view = "agg"; renderDebugPanel(); });
+  segRaw.addEventListener("click", () => { state.debugPanel.view = "raw"; renderDebugPanel(); });
+
   const btnCopy = document.createElement("button");
   btnCopy.type = "button"; btnCopy.textContent = "复制原文";
-  head.appendChild(title); head.appendChild(tag); head.appendChild(spacer); head.appendChild(btnCopy);
+  head.appendChild(title); head.appendChild(tag); head.appendChild(spacer);
+  head.appendChild(segAgg); head.appendChild(segRaw); head.appendChild(btnCopy);
   block.appendChild(head);
-  const pre = document.createElement("pre");
-  pre.className = "dbg-pre sse";
-  pre.textContent = rec.response.raw || "(空响应)";
-  block.appendChild(pre);
+
+  const useRaw = state.debugPanel.view === "raw" || !aggregated;
+
+  if (useRaw) {
+    const pre = document.createElement("pre");
+    pre.className = "dbg-pre sse";
+    pre.textContent = rec.response.raw || "(空响应)";
+    block.appendChild(pre);
+  } else {
+    if (parsed.answer) block.appendChild(makeSeg("正文", parsed.answer));
+    if (parsed.thinking) {
+      const seg = makeSeg("思考", parsed.thinking);
+      seg.classList.add("dbg-seg-thinking");
+      block.appendChild(seg);
+    }
+    const rows = usageRows(parsed.usage);
+    if (rows.length) {
+      const seg = document.createElement("div");
+      seg.className = "dbg-seg";
+      const st = document.createElement("div"); st.className = "dbg-seg-title"; st.textContent = "Tokens";
+      const box = document.createElement("div"); box.className = "dbg-usage";
+      rows.forEach(([k, v]) => {
+        const row = document.createElement("div"); row.className = "urow";
+        const kEl = document.createElement("span"); kEl.className = "k"; kEl.textContent = k;
+        const vEl = document.createElement("span"); vEl.className = "v"; vEl.textContent = String(v);
+        row.appendChild(kEl); row.appendChild(vEl); box.appendChild(row);
+      });
+      seg.appendChild(st); seg.appendChild(box);
+      block.appendChild(seg);
+    }
+    const details = document.createElement("details");
+    details.className = "dbg-raw-frames";
+    const summary = document.createElement("summary"); summary.textContent = "原始 SSE 帧";
+    const pre = document.createElement("pre");
+    pre.className = "dbg-pre sse";
+    pre.textContent = rec.response.raw || "(空响应)";
+    details.appendChild(summary); details.appendChild(pre);
+    block.appendChild(details);
+  }
+
   btnCopy.addEventListener("click", async () => {
     await copyText(rec.response.raw || "");
     btnCopy.textContent = "已复制";
     setTimeout(() => { btnCopy.textContent = "复制原文"; }, 1200);
   });
+  syncSeg();
   return block;
 }
 
@@ -1031,6 +1136,8 @@ function renderDebugPanel() {
   const prev = $("debugPrev");
   const next = $("debugNext");
   if (!panel) return;
+  const toggleDebug = $("toggleDebug");
+  if (toggleDebug) toggleDebug.classList.toggle("active", state.debugPanel.open);
 
   if (!state.debugPanel.open) { panel.hidden = true; return; }
   panel.hidden = false;
@@ -1670,6 +1777,11 @@ const debugNext = $("debugNext");
 if (debugNext) debugNext.addEventListener("click", () => debugStep(1));
 const debugClose = $("debugClose");
 if (debugClose) debugClose.addEventListener("click", closeDebugPanel);
+const toggleDebug = $("toggleDebug");
+if (toggleDebug) toggleDebug.addEventListener("click", () => {
+  state.debugPanel.open = !state.debugPanel.open;
+  renderDebugPanel();
+});
 initDebugDrag();
 $("modalSearch").addEventListener("input", () => {
   if (state.modalMode === "provider") renderProviderList($("modalSearch").value);
