@@ -94,16 +94,17 @@ async function readSnapshot(env) {
   }
 
   if (env.ASSETS) {
-    const res = await env.ASSETS.fetch(FALLBACK_PATH);
-    if (res.ok) {
-      try {
+    try {
+      // ASSETS.fetch 需完整 URL（host 任意，仅匹配 pathname），纯路径字符串会构造 URL 失败。
+      const res = await env.ASSETS.fetch(new Request("https://assets.local" + FALLBACK_PATH));
+      if (res.ok) {
         const s = await res.json();
         if (Array.isArray(s.providers) && s.providers.length) {
           return { ...s, source: "fallback" };
         }
-      } catch {
-        // 兜底损坏，返回空
       }
+    } catch {
+      // 兜底读取失败，返回空目录
     }
   }
 
