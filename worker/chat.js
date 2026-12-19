@@ -66,6 +66,7 @@ async function handleChat(request) {
     body.temperature = req.temperature;
   }
   if (req.thinking != null) body.thinking = req.thinking;
+  if (Number.isFinite(req.max_tokens) && req.max_tokens > 0) body.max_tokens = req.max_tokens;
 
   let upstream;
   try {

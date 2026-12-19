@@ -33,11 +33,17 @@ async function handleProviders(env) {
   });
 }
 
-// POST /api/providers/refresh —— 手动在线拉取目录并写回 KV；失败保留旧快照。
+// POST /api/providers/refresh —— 手动在线拉取目录并写回 KV；成功回传在线目录，失败保留旧快照。
 async function handleRefresh(env) {
   try {
-    await refreshCatalog(env);
-    return jsonResponse({ ok: true });
+    const snap = await refreshCatalog(env);
+    return jsonResponse({
+      ok: true,
+      state: "online",
+      count: snap.providers.length,
+      updatedAt: fmtUpdatedAt(snap.updatedAt),
+      providers: snap.providers,
+    });
   } catch (err) {
     return jsonResponse({ ok: false, message: err?.message || "目录刷新失败" }, 502);
   }

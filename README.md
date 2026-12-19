@@ -1,4 +1,4 @@
-# LLM API Test · v0.1.1 · Cloudflare Workers 版
+# LLM API Test · v0.2.0 · Cloudflare Workers 版
 
 OpenAI 兼容协议的 API 调用/测试工具：深色单页静态前端 + 纯 JS Worker 后端，部署在 Cloudflare Workers Static Assets 上。支持流式/非流式对话、多模态图片输入、代码语法高亮、音视频与 PDF 输出预览、耗时与 tokens 统计、指标中英对照与 CSV 复制/导出、多服务商目录检索、上游实时模型列表核验。
 
@@ -15,11 +15,12 @@ llm-api-test/
 │       └── catalog.snapshot.json  # 内置目录快照（无 KV 时读取，随仓库不定期更新）
 ├── worker/                     # 后端纯 JS（ES Module）
 │   ├── index.js                # 入口：分发 /api/*，其余交 env.ASSETS 兜底
-│   ├── catalog.js              # 目录过滤、置顶名单、KV 读取/刷新、静态兜底
+│   ├── catalog.js              # 目录过滤、置顶名单、回环端点剔除、KV/快照读取/刷新
 │   ├── providers.js            # /api/providers、/api/providers/refresh
-│   ├── chat.js                 # /api/chat 对话代理（流式透传 / 非流式归一）
+│   ├── chat.js                 # /api/chat 对话代理（流式透传 / 非流式归一，透传 max_tokens）
 │   └── models.js               # /api/models 上游实时模型列表转发
 ├── wrangler.toml               # Workers 配置（入口、静态目录、可选 KV 绑定）
+├── CHANGELOG.md                # 版本变更记录
 ├── LICENSE                     # MIT 协议
 ├── README.md
 └── .gitignore
@@ -30,7 +31,7 @@ llm-api-test/
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/providers` | 返回当前目录快照与状态（state/count/updatedAt/message/providers） |
-| POST | `/api/providers/refresh` | 手动在线拉取 models.dev 目录；有 KV 时写回缓存，失败保留旧快照 |
+| POST | `/api/providers/refresh` | 手动在线拉取 models.dev 目录；成功回传在线目录与时间戳，有 KV 时写回缓存，失败保留旧快照 |
 | POST | `/api/chat` | 转发 `{base}/chat/completions`，流式透传，非流式归一成 SSE 帧 |
 | POST | `/api/models` | 转发 `{base}/models`，上游状态码与返回体原样透传 |
 
@@ -38,10 +39,11 @@ llm-api-test/
 
 ## 目录缓存机制
 
-- **数据源**：`https://models.dev/api.json`，过滤出 OpenAI 兼容的官方直连与正经聚合（如 OpenRouter），剔除套餐端点与个人中转/网关噪声。
-- **存储顺序**：优先读可选 KV 绑定 `CATALOG_CACHE`；KV 未绑定、未命中或损坏时回退内置快照 `web/data/catalog.snapshot.json`。
-- **有 KV**：页面「刷新」在线拉取成功后写回 KV，持久化缓存；拉取失败沿用旧快照，目录仍可用。
-- **无 KV（默认可跑）**：只读仓库内置快照，点「刷新」的在线结果不会留下——下次打开仍读回仓库快照。目录更新靠维护者不定期重新拉取、更新仓库快照并 push，其他人 pull（或重新部署）即拿到新快照。
+- **数据源**：`https://models.dev/api.json`，过滤出 OpenAI 兼容的官方直连与正经聚合（如 OpenRouter），剔除套餐端点与个人中转/网关噪声；本地回环端点（`127.0.0.1`、`localhost`、`0.0.0.0`、`::1` 等）一并剔除——云端 Worker 访问不到用户本机 loopback，这类端点对云端部署无效。
+- **服务端存储顺序**：优先读可选 KV 绑定 `CATALOG_CACHE`；KV 未绑定、未命中或损坏时回退内置快照 `web/data/catalog.snapshot.json`。
+- **浏览器本地缓存**：前端把拿到的目录存入 localStorage（7 天 TTL）；目录接口不可用时回退本地缓存，「刷新」成功后写回本地。该缓存只在当前浏览器生效，不跨设备共享。
+- **有 KV**：页面「刷新」在线拉取成功后写回 KV，跨访问者共享持久化缓存；拉取失败沿用旧快照，目录仍可用。
+- **无 KV（默认可跑）**：服务端只读仓库内置快照；在线结果会留在当前浏览器本地，换浏览器或清缓存后读回仓库快照。目录快照更新靠维护者不定期重新拉取、更新仓库快照并 push，其他人 pull（或重新部署）即拿到新快照。
 - 快照保留 7 天 TTL 提示，不做后台自动刷新（Workers 无驻留进程）。
 
 ## 部署到 Cloudflare
@@ -91,6 +93,8 @@ KV 在本地由 Wrangler 模拟，无需连接真实 Cloudflare。
 - **Markdown 与公式**：Markdown 渲染 + highlight.js 代码高亮 + KaTeX 公式；解析前抽离公式与代码块占位，输出经 DOMPurify 消毒。库与字体全部本地 `vendor/`，离线可用。
 - **音视频 / PDF 输出预览**：按 OpenAI 兼容媒体字段识别（audio/video/file 及 `_url` 形式，含 URL 与 base64）；音频 `<audio>`、视频 `<video>`、PDF 折叠预览并附新窗口打开链接。非流式整条 message 原样透传，保留媒体字段。
 - **思考模式**：默认关闭，手动勾选时随请求发送；强制思考模型置灰并保持开启。
+- **Ping 探活**：模型旁「Ping」用一句最小请求（固定英文提示、max_tokens 16、关闭思考、不带上下文、不写历史）探测当前模型是否可用，8 秒超时；200 且有返回即判可用，结果显示在按钮旁，失败显示上游错误。
+- **空 Key 预检**：拉取模型列表、发送对话、Ping 探活在前端先校验 Key 非空，空 Key 不发请求；后端仍保留 400 兜底。
 - **并发**：后端不做串行限制，允许并发请求；每条对话各算一次 Worker 调用。
 
 ## 安全提醒

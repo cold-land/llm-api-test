@@ -16,6 +16,30 @@ const COMPATIBLE_NPM = new Set([
 // 套餐端点 / 个人中转 / 网关噪声关键词（openrouter 例外保留）
 const NOISE_RE = /(plan|router|gateway|proxy|relay|forward|hub|mix)/i;
 
+// 本地回环地址：云端 Worker 访问不到用户电脑上的 loopback，这类端点对云端部署无效，剔除。
+const LOOPBACK_HOSTS = new Set(["localhost", "0.0.0.0", "::1", "[::1]"]);
+const LOOPBACK_IP_RE = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+function isLoopbackBase(base) {
+  const b = String(base || "").trim().toLowerCase();
+  if (!b) return false;
+  let host = b;
+  try {
+    host = new URL(b).hostname; // 可解析则取 hostname；解析失败退化为整串兜底
+  } catch {
+    // 保留整串继续匹配
+  }
+  host = host.replace(/^\[|\]$/g, "");
+  if (LOOPBACK_HOSTS.has(host) || LOOPBACK_IP_RE.test(host)) return true;
+  if (/(^|[^a-z])localhost([^a-z]|$)/.test(b)) return true;
+  return /(^|[^a-z])127\.\d{1,3}\.\d{1,3}\.\d{1,3}/.test(b);
+}
+
+// 从一批 providers 中剔除回环端点。
+function stripLoopback(providers) {
+  return (providers || []).filter((p) => !isLoopbackBase(p.baseUrl));
+}
+
 // 默认常用名单（置顶）
 const DEFAULT_FEATURED = [
   "zhipuai", "zai", "openai", "deepseek", "alibaba-cn", "alibaba",
@@ -40,6 +64,7 @@ function filterCatalog(raw) {
     let base = String(p.api || "").trim();
     if (id === "openai" && base === "") base = "https://api.openai.com/v1";
     if (!base) continue;
+    if (isLoopbackBase(base)) continue;
     base = base.replace(/\/+$/, "");
 
     const models = [];
@@ -85,7 +110,7 @@ async function readSnapshot(env) {
       try {
         const s = JSON.parse(cached);
         if (Array.isArray(s.providers) && s.providers.length) {
-          return { ...s, source: "kv" };
+          return { ...s, providers: stripLoopback(s.providers), source: "kv" };
         }
       } catch {
         // 缓存损坏，落到兜底
@@ -100,7 +125,7 @@ async function readSnapshot(env) {
       if (res.ok) {
         const s = await res.json();
         if (Array.isArray(s.providers) && s.providers.length) {
-          return { ...s, source: "fallback" };
+          return { ...s, providers: stripLoopback(s.providers), source: "fallback" };
         }
       }
     } catch {
@@ -147,4 +172,6 @@ export {
   refreshCatalog,
   isStale,
   fmtUpdatedAt,
+  isLoopbackBase,
+  stripLoopback,
 };

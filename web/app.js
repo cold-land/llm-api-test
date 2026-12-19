@@ -195,21 +195,65 @@ const state = {
   liveNote: "",          // 实时拉取状态文案
 };
 
-// ===== 目录加载 =====
+// ===== 目录加载（浏览器 localStorage 缓存 + 后端快照）=====
+const CATALOG_LS_KEY = "llm-api-test-catalog";
+const CATALOG_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function readLocalCatalog() {
+  try {
+    const s = JSON.parse(localStorage.getItem(CATALOG_LS_KEY) || "null");
+    if (s && Array.isArray(s.providers) && s.providers.length) return s;
+  } catch {}
+  return null;
+}
+
+function writeLocalCatalog(providers, updatedAt, source) {
+  try {
+    localStorage.setItem(CATALOG_LS_KEY, JSON.stringify({
+      updatedAt: updatedAt || "",
+      providers,
+      source: source || "local",
+      savedAt: Date.now(),
+    }));
+  } catch {}
+}
+
+function localCatalogFresh(s) {
+  if (!s) return false;
+  const saved = Number(s.savedAt) || 0;
+  if (saved && Date.now() - saved > CATALOG_TTL_MS) return false;
+  return true;
+}
+
 async function fetchCatalog() {
+  let data = null;
+  let errMsg = "";
   try {
     const resp = await fetch("/api/providers");
-    const data = resp.ok ? await resp.json() : { state: "error", count: 0, updatedAt: "", message: "目录暂不可用", providers: [] };
-    state.providers = data.providers || [];
+    if (resp.ok) data = await resp.json();
+    else errMsg = `目录接口返回 HTTP ${resp.status}`;
+  } catch (e) {
+    errMsg = "无法连接服务：" + (e?.message || String(e));
+  }
+
+  if (data && Array.isArray(data.providers) && data.providers.length) {
+    state.providers = data.providers;
     state.catalog = {
-      state: data.state || "error",
-      count: data.count ?? state.providers.length,
+      state: data.state || "online",
+      count: data.count ?? data.providers.length,
       updatedAt: data.updatedAt || "",
       message: data.message || "",
     };
-  } catch (e) {
-    state.providers = [];
-    state.catalog = { state: "error", count: 0, updatedAt: "", message: "无法连接本地服务" };
+    writeLocalCatalog(data.providers, data.updatedAt, data.state || "online");
+  } else {
+    const local = readLocalCatalog();
+    if (localCatalogFresh(local)) {
+      state.providers = local.providers;
+      state.catalog = { state: "cached", count: local.providers.length, updatedAt: local.updatedAt || "", message: "本地缓存" };
+    } else {
+      state.providers = [];
+      state.catalog = { state: "error", count: 0, updatedAt: "", message: errMsg || "目录暂不可用" };
+    }
   }
   renderCatalogStatus();
   renderProviderDrop("");
@@ -231,9 +275,10 @@ function renderCatalogStatus() {
   let text;
   if (c.state === "loading") text = "正在更新服务商目录…";
   else if (c.state === "online") text = `已加载 ${c.count} 家 · 更新于 ${c.updatedAt || "-"}`;
-  else if (c.state === "cached") text = `本地缓存 · 更新于 ${c.updatedAt || "-"}`;
+  else if (c.state === "cached") text = `本地缓存 · ${c.count} 家 · 更新于 ${c.updatedAt || "-"}`;
   else text = c.message || "目录暂不可用";
   el.textContent = text;
+  el.title = c.message || "";
 }
 
 // ===== 同款自定义下拉浮层 =====
@@ -387,6 +432,7 @@ function selectProvider(p) {
   $("model").value = "";
   state.liveModels = null;
   state.liveNote = "";
+  clearPingNote();
   // 回填该服务商已记的 Key，没有则清空
   $("key").value = state.keys[p.id] || "";
   renderModelDrop("");
@@ -465,6 +511,7 @@ function selectModel(m) {
   state.modelId = m.id;
   state.modelReasoning = !!m.reasoning;
   $("model").value = m.name || m.id;
+  clearPingNote();
   renderModelBadges();
   refreshThinkingUI();
   savePrefs();
@@ -529,6 +576,7 @@ async function fetchLiveModels() {
   const base = $("base").value.trim();
   if (!base) { alert("请先填写 Base URL"); return; }
   const key = $("key").value.trim();
+  if (!key) { alert("请先填写 API Key"); return; }
   const btn = $("refreshModels");
   if (btn) btn.disabled = true;
   state.liveNote = "正在拉取…";
@@ -560,6 +608,83 @@ async function fetchLiveModels() {
   renderModelDrop("");
   renderModelBadges();
   if (!$("mask").hidden) renderModelList($("modalSearch").value);
+}
+
+// ===== Ping 探活：一句最小请求探测当前模型是否可用，不写历史、不带上下文 =====
+const PING_TIMEOUT_MS = 8000;
+
+async function readPingAnswer(resp) {
+  const raw = await resp.text();
+  for (const line of raw.split("\n")) {
+    const t = line.trim();
+    if (!t.startsWith("data:")) continue;
+    const data = t.slice(5).trim();
+    if (!data || data === "[DONE]") continue;
+    try {
+      const chunk = JSON.parse(data);
+      const delta = chunk.choices?.[0]?.delta || chunk.choices?.[0]?.message;
+      if (delta?.content) return String(delta.content).trim();
+    } catch {}
+  }
+  return "";
+}
+
+function setPingNote(kind, text) {
+  const note = $("pingNote");
+  if (!note) return;
+  note.hidden = false;
+  note.className = "ping-note" + (kind ? " " + kind : "");
+  note.textContent = text;
+}
+
+function clearPingNote() {
+  const note = $("pingNote");
+  if (note) { note.hidden = true; note.textContent = ""; note.className = "ping-note"; }
+}
+
+async function pingModel() {
+  const base = $("base").value.trim();
+  const key = $("key").value.trim();
+  const model = (state.modelId || $("model").value).trim();
+  if (!base) { setPingNote("err", "缺 Base URL"); return; }
+  if (!key) { setPingNote("err", "缺 API Key"); return; }
+  if (!model) { setPingNote("err", "缺模型编码"); return; }
+
+  const btn = $("pingModel");
+  btn.disabled = true;
+  setPingNote("", "探测中…");
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PING_TIMEOUT_MS);
+  const start = performance.now();
+  try {
+    const resp = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        key, base, model,
+        messages: [{ role: "user", content: "Reply with a single word: ok" }],
+        stream: false,
+        max_tokens: 16,
+        thinking: { type: "disabled" },
+      }),
+    });
+    const secs = ((performance.now() - start) / 1000).toFixed(2);
+    if (!resp.ok) {
+      const raw = await resp.text();
+      setPingNote("err", friendlyErrorText(resp.status, raw) || `HTTP ${resp.status}`);
+    } else {
+      const answer = await readPingAnswer(resp);
+      setPingNote("ok", answer ? `可用 · ${secs}s · ${answer.slice(0, 20)}` : `可用 · ${secs}s`);
+    }
+  } catch (e) {
+    const reason = e?.name === "AbortError" ? `超时（${PING_TIMEOUT_MS / 1000}s）` : ("网络错误：" + (e?.message || String(e)));
+    setPingNote("err", reason);
+  } finally {
+    clearTimeout(timer);
+    btn.disabled = false;
+  }
 }
 
 function currentModelLabel() {
@@ -1242,12 +1367,44 @@ $("providerInput").addEventListener("input", () => { closeDrops(); renderProvide
 $("model").addEventListener("focus", () => { closeDrops(); renderModelDrop(""); $("modelDrop").hidden = false; });
 document.addEventListener("click", (e) => { if (!e.target.closest(".select-wrap")) closeDrops(); });
 $("refreshCatalog").addEventListener("click", async () => {
-  try { await fetch("/api/providers/refresh", { method: "POST" }); } catch {}
-  await waitCatalog();
+  const btn = $("refreshCatalog");
+  btn.disabled = true;
+  state.catalog = { state: "loading", count: 0, updatedAt: "", message: "正在拉取最新目录…" };
+  renderCatalogStatus();
+  try {
+    const resp = await fetch("/api/providers/refresh", { method: "POST" });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok && data.ok && Array.isArray(data.providers) && data.providers.length) {
+      state.providers = data.providers;
+      state.catalog = { state: "online", count: data.providers.length, updatedAt: data.updatedAt || "", message: "已加载" };
+      writeLocalCatalog(data.providers, data.updatedAt, "online");
+    } else {
+      const reason = data.message || ("刷新失败 HTTP " + resp.status);
+      state.catalog = {
+        state: state.providers.length ? "cached" : "error",
+        count: state.providers.length,
+        updatedAt: state.catalog.updatedAt,
+        message: reason,
+      };
+    }
+  } catch (e) {
+    const reason = "网络错误：" + (e?.message || String(e));
+    state.catalog = {
+      state: state.providers.length ? "cached" : "error",
+      count: state.providers.length,
+      updatedAt: state.catalog.updatedAt,
+      message: reason,
+    };
+  }
+  renderCatalogStatus();
+  renderProviderDrop("");
   if (state.provider) { const p = findProvider(state.provider.id) || state.provider; selectProvider(p); }
+  btn.disabled = false;
 });
 const refreshModelsBtn = $("refreshModels");
 if (refreshModelsBtn) refreshModelsBtn.addEventListener("click", fetchLiveModels);
+const pingBtn = $("pingModel");
+if (pingBtn) pingBtn.addEventListener("click", pingModel);
 $("modalSearch").addEventListener("input", () => {
   if (state.modalMode === "provider") renderProviderList($("modalSearch").value);
   else renderModelList($("modalSearch").value);
@@ -1270,6 +1427,7 @@ $("exportCsv").addEventListener("click", exportCsv);
 // 模型手填：同步 id 并过滤浮层
 $("model").addEventListener("input", () => {
   state.modelId = $("model").value.trim();
+  clearPingNote();
   renderModelDrop($("model").value);
   $("modelDrop").hidden = false;
   renderModelBadges();

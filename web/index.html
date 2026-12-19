@@ -13,7 +13,7 @@
 
 <aside>
   <div class="brand">
-    <h1>LLM API Test <span class="ver">v0.1.1</span></h1>
+    <h1>LLM API Test <span class="ver">v0.2.0</span></h1>
     <div class="sub">OpenAI 兼容 · Workers 转发 · 流式对话</div>
   </div>
 
@@ -40,9 +40,13 @@
     <label>模型（可搜索选择，也可手动输入）</label>
     <div class="select-wrap">
       <input type="text" id="model" placeholder="选择或填写模型编码" autocomplete="off">
-      <button class="pick-btn" id="refreshModels" type="button" title="从上游实时拉取模型列表">拉取</button>
       <button class="pick-btn" id="pickModel" type="button">更多</button>
       <div class="dropdown" id="modelDrop" hidden></div>
+    </div>
+    <div class="btn-row">
+      <button class="pick-btn" id="refreshModels" type="button" title="从上游实时拉取模型列表">拉取列表</button>
+      <button class="pick-btn" id="pingModel" type="button" title="用一句最小请求探测当前模型是否可用">Ping</button>
+      <span id="pingNote" class="ping-note" hidden></span>
     </div>
     <div id="modelBadges" class="model-badges" hidden></div>
     <div id="modelNote" class="model-note" hidden></div>
@@ -94,7 +98,7 @@
       <button id="send" type="button">发送</button>
       <button id="stop" type="button" class="danger" disabled>停止</button>
     </div>
-    <div class="hint">接口走相对路径 /api/chat 由 Worker 转发；目录来自 models.dev，缓存于 KV，可点「刷新」手动拉取最新。</div>
+    <div class="hint">接口走相对路径 /api/chat 由 Worker 转发；目录来自 models.dev，缓存于浏览器本地，可点「刷新」拉取最新。</div>
   </div>
 </main>
 
