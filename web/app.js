@@ -1022,6 +1022,7 @@ function buildRequestBlock(rec) {
       list.appendChild(details);
     });
     bodyWrap.appendChild(list);
+    requestAnimationFrame(() => { bodyWrap.scrollTop = bodyWrap.scrollHeight; });
   }
   block.appendChild(bodyWrap);
 
@@ -1135,9 +1136,9 @@ function buildResponseBlock(rec) {
     }
     const rows = usageRows(parsed.usage);
     if (rows.length) {
-      const seg = document.createElement("div");
-      seg.className = "dbg-seg";
-      const st = document.createElement("div"); st.className = "dbg-seg-title"; st.textContent = "Tokens";
+      const fold = document.createElement("details");
+      fold.className = "dbg-usage-fold";
+      const fs = document.createElement("summary"); fs.textContent = "Tokens";
       const box = document.createElement("div"); box.className = "dbg-usage";
       rows.forEach(([k, v]) => {
         const row = document.createElement("div"); row.className = "urow";
@@ -1145,8 +1146,8 @@ function buildResponseBlock(rec) {
         const vEl = document.createElement("span"); vEl.className = "v"; vEl.textContent = String(v);
         row.appendChild(kEl); row.appendChild(vEl); box.appendChild(row);
       });
-      seg.appendChild(st); seg.appendChild(box);
-      bodyWrap.appendChild(seg);
+      fold.appendChild(fs); fold.appendChild(box);
+      bodyWrap.appendChild(fold);
     }
     const details = document.createElement("details");
     details.className = "dbg-raw-frames";
