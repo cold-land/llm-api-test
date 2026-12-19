@@ -193,6 +193,8 @@ const state = {
   modalMode: "provider", // provider | model
   liveModels: null,      // 上游实时模型 id 列表；null=未拉取/失败回退目录，[]=成功但为空
   liveNote: "",          // 实时拉取状态文案
+  debugRecords: [],      // 调试报文记录（会话内存，不写 localStorage，刷新即清空）
+  debugPanel: { open: false, index: -1, width: 380 },
 };
 
 // ===== 目录加载（浏览器 localStorage 缓存 + 后端快照）=====
@@ -613,9 +615,8 @@ async function fetchLiveModels() {
 // ===== Ping 探活：一句最小请求探测当前模型是否可用，不写历史、不带上下文 =====
 const PING_TIMEOUT_MS = 8000;
 
-async function readPingAnswer(resp) {
-  const raw = await resp.text();
-  for (const line of raw.split("\n")) {
+function parsePingAnswer(raw) {
+  for (const line of String(raw || "").split("\n")) {
     const t = line.trim();
     if (!t.startsWith("data:")) continue;
     const data = t.slice(5).trim();
@@ -627,6 +628,10 @@ async function readPingAnswer(resp) {
     } catch {}
   }
   return "";
+}
+
+async function readPingAnswer(resp) {
+  return parsePingAnswer(await resp.text());
 }
 
 function setPingNote(kind, text) {
@@ -654,6 +659,23 @@ async function pingModel() {
   btn.disabled = true;
   setPingNote("", "探测中…");
 
+  const pingPayload = {
+    key, base, model,
+    messages: [{ role: "user", content: "Reply with a single word: ok" }],
+    stream: false,
+    max_tokens: 16,
+    thinking: { type: "disabled" },
+  };
+  const recordPing = (status, raw) => {
+    pushDebugRecord({
+      kind: "ping",
+      label: `Ping · ${model} · ${status}`,
+      request: { method: "POST", url: "/api/chat", payload: pingPayload },
+      response: { status, raw: raw || "", contentType: "" },
+      linkedMsg: null,
+    });
+  };
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PING_TIMEOUT_MS);
   const start = performance.now();
@@ -662,25 +684,23 @@ async function pingModel() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
-      body: JSON.stringify({
-        key, base, model,
-        messages: [{ role: "user", content: "Reply with a single word: ok" }],
-        stream: false,
-        max_tokens: 16,
-        thinking: { type: "disabled" },
-      }),
+      body: JSON.stringify(pingPayload),
     });
     const secs = ((performance.now() - start) / 1000).toFixed(2);
     if (!resp.ok) {
       const raw = await resp.text();
       setPingNote("err", friendlyErrorText(resp.status, raw) || `HTTP ${resp.status}`);
+      recordPing(String(resp.status), raw);
     } else {
-      const answer = await readPingAnswer(resp);
+      const raw = await resp.text();
+      const answer = parsePingAnswer(raw);
       setPingNote("ok", answer ? `可用 · ${secs}s · ${answer.slice(0, 20)}` : `可用 · ${secs}s`);
+      recordPing("200", raw);
     }
   } catch (e) {
     const reason = e?.name === "AbortError" ? `超时（${PING_TIMEOUT_MS / 1000}s）` : ("网络错误：" + (e?.message || String(e)));
     setPingNote("err", reason);
+    recordPing(e?.name === "AbortError" ? "aborted" : "error", e?.message || String(e));
   } finally {
     clearTimeout(timer);
     btn.disabled = false;
@@ -794,7 +814,10 @@ function addMessage(msg) {
     const btnResend = document.createElement("button");
     btnResend.type = "button"; btnResend.textContent = "重发";
     btnResend.addEventListener("click", () => resendMessage(div, msg));
-    actions.appendChild(btnEdit); actions.appendChild(btnResend);
+    const btnDebug = document.createElement("button");
+    btnDebug.type = "button"; btnDebug.textContent = "报文";
+    btnDebug.addEventListener("click", () => openDebugForMsg(msg));
+    actions.appendChild(btnEdit); actions.appendChild(btnResend); actions.appendChild(btnDebug);
     div.appendChild(actions);
   } else {
     div._msg = msg;
@@ -838,7 +861,10 @@ function attachAssistantActions(who, msg, bubble) {
     btnCopy.textContent = "已复制";
     setTimeout(() => { btnCopy.textContent = "复制源码"; }, 1200);
   });
-  actions.appendChild(btnToggle); actions.appendChild(btnCopy);
+  const btnDebug = document.createElement("button");
+  btnDebug.type = "button"; btnDebug.textContent = "报文";
+  btnDebug.addEventListener("click", () => openDebugForMsg(msg));
+  actions.appendChild(btnToggle); actions.appendChild(btnCopy); actions.appendChild(btnDebug);
   who.appendChild(actions);
 }
 
@@ -850,6 +876,211 @@ async function copyText(text) {
     try { document.execCommand("copy"); } catch {}
     ta.remove(); return false;
   }
+}
+
+// ===== 调试报文面板 =====
+function maskKey(k) {
+  const s = String(k || "");
+  if (!s) return "";
+  if (s.length <= 4) return "****";
+  return "*".repeat(Math.min(s.length - 4, 16)) + s.slice(-4);
+}
+
+// 展示/复制用的脱敏请求副本：仅遮挡 Key，其余原样保留
+function redactPayload(payload) {
+  let copy = {};
+  try { copy = JSON.parse(JSON.stringify(payload || {})); }
+  catch { copy = { ...(payload || {}) }; }
+  if (copy.key != null) copy.key = maskKey(copy.key);
+  return copy;
+}
+
+function msgContentPreview(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((p) => {
+      if (typeof p === "string") return p;
+      if (p && p.type === "text") return p.text || "";
+      if (p && p.type === "image_url") return "[图片]";
+      return JSON.stringify(p);
+    }).join(" ");
+  }
+  return content == null ? "" : String(content);
+}
+
+function msgContentRaw(content) {
+  if (typeof content === "string") return content;
+  return JSON.stringify(content, null, 2);
+}
+
+let debugSeq = 0;
+function pushDebugRecord(rec) {
+  rec.id = ++debugSeq;
+  rec.time = Date.now();
+  state.debugRecords.push(rec);
+  state.debugPanel.index = state.debugRecords.length - 1;
+  renderDebugPanel();
+  return rec;
+}
+
+function openDebugPanel() { state.debugPanel.open = true; renderDebugPanel(); }
+function closeDebugPanel() { state.debugPanel.open = false; renderDebugPanel(); }
+function debugShow(index) {
+  if (!state.debugRecords.length) return;
+  state.debugPanel.index = Math.max(0, Math.min(state.debugRecords.length - 1, index));
+  renderDebugPanel();
+}
+function debugStep(delta) { debugShow(state.debugPanel.index + delta); }
+
+function openDebugForMsg(msg) {
+  const rec = msg.debugRecord || state.debugRecords.find((r) => r.linkedMsg === msg);
+  if (rec) state.debugPanel.index = state.debugRecords.indexOf(rec);
+  openDebugPanel();
+}
+
+function buildRequestBlock(rec) {
+  const block = document.createElement("div");
+  block.className = "dbg-block";
+  const head = document.createElement("div");
+  head.className = "dbg-block-head";
+  const title = document.createElement("span"); title.textContent = "请求";
+  const tag = document.createElement("span"); tag.className = "dbg-tag";
+  tag.textContent = `${rec.request.method} ${rec.request.url}`;
+  const spacer = document.createElement("span"); spacer.className = "spacer";
+  const btnCopy = document.createElement("button");
+  btnCopy.type = "button"; btnCopy.textContent = "复制 JSON";
+  head.appendChild(title); head.appendChild(tag); head.appendChild(spacer); head.appendChild(btnCopy);
+  block.appendChild(head);
+
+  const redacted = redactPayload(rec.request.payload);
+  const params = document.createElement("div");
+  params.className = "dbg-params";
+  const paramRows = [
+    ["model", redacted.model],
+    ["base", redacted.base],
+    ["key", redacted.key],
+    ["temperature", redacted.temperature],
+    ["stream", redacted.stream],
+    ["thinking", redacted.thinking != null ? JSON.stringify(redacted.thinking) : ""],
+    ["max_tokens", redacted.max_tokens],
+  ].filter(([, v]) => v !== undefined && v !== "");
+  paramRows.forEach(([k, v]) => {
+    const row = document.createElement("div"); row.className = "prow";
+    const kEl = document.createElement("span"); kEl.className = "k"; kEl.textContent = k;
+    const vEl = document.createElement("span"); vEl.className = "v"; vEl.textContent = String(v);
+    row.appendChild(kEl); row.appendChild(vEl);
+    params.appendChild(row);
+  });
+  block.appendChild(params);
+
+  const msgs = Array.isArray(redacted.messages) ? redacted.messages : [];
+  msgs.forEach((m, mi) => {
+    const details = document.createElement("details");
+    details.className = "dbg-msg" + (mi === msgs.length - 1 ? " highlight" : "");
+    const summary = document.createElement("summary");
+    const role = document.createElement("span"); role.className = "dbg-role"; role.textContent = m.role || "?";
+    const idx = document.createElement("span"); idx.className = "dbg-idx"; idx.textContent = `#${mi + 1}`;
+    const preview = document.createElement("span"); preview.className = "dbg-preview";
+    preview.textContent = msgContentPreview(m.content);
+    summary.appendChild(role); summary.appendChild(idx); summary.appendChild(preview);
+    const raw = document.createElement("div"); raw.className = "dbg-raw";
+    const pre = document.createElement("pre"); pre.className = "dbg-pre"; pre.style.maxHeight = "220px";
+    pre.textContent = msgContentRaw(m.content);
+    raw.appendChild(pre);
+    details.appendChild(summary); details.appendChild(raw);
+    block.appendChild(details);
+  });
+
+  btnCopy.addEventListener("click", async () => {
+    await copyText(JSON.stringify(redacted, null, 2));
+    btnCopy.textContent = "已复制";
+    setTimeout(() => { btnCopy.textContent = "复制 JSON"; }, 1200);
+  });
+  return block;
+}
+
+function buildResponseBlock(rec) {
+  const block = document.createElement("div");
+  block.className = "dbg-block";
+  const head = document.createElement("div");
+  head.className = "dbg-block-head";
+  const title = document.createElement("span"); title.textContent = "响应";
+  const tag = document.createElement("span"); tag.className = "dbg-tag";
+  tag.textContent = String(rec.response.status ?? "-");
+  const spacer = document.createElement("span"); spacer.className = "spacer";
+  const btnCopy = document.createElement("button");
+  btnCopy.type = "button"; btnCopy.textContent = "复制原文";
+  head.appendChild(title); head.appendChild(tag); head.appendChild(spacer); head.appendChild(btnCopy);
+  block.appendChild(head);
+  const pre = document.createElement("pre");
+  pre.className = "dbg-pre sse";
+  pre.textContent = rec.response.raw || "(空响应)";
+  block.appendChild(pre);
+  btnCopy.addEventListener("click", async () => {
+    await copyText(rec.response.raw || "");
+    btnCopy.textContent = "已复制";
+    setTimeout(() => { btnCopy.textContent = "复制原文"; }, 1200);
+  });
+  return block;
+}
+
+function renderDebugPanel() {
+  const panel = $("debugPanel");
+  const body = $("debugBody");
+  const cnt = $("debugCount");
+  const prev = $("debugPrev");
+  const next = $("debugNext");
+  if (!panel) return;
+
+  if (!state.debugPanel.open) { panel.hidden = true; return; }
+  panel.hidden = false;
+  panel.style.width = state.debugPanel.width + "px";
+
+  const records = state.debugRecords;
+  if (!records.length) {
+    cnt.textContent = "0/0";
+    prev.disabled = true; next.disabled = true;
+    body.innerHTML = "";
+    const empty = document.createElement("div");
+    empty.className = "dbg-empty";
+    empty.textContent = "暂无报文记录。发送对话或 Ping 后，可在这里查看发出的请求与收到的原始响应。";
+    body.appendChild(empty);
+    return;
+  }
+
+  const idx = Math.max(0, Math.min(records.length - 1, state.debugPanel.index));
+  state.debugPanel.index = idx;
+  cnt.textContent = `${idx + 1}/${records.length}`;
+  prev.disabled = idx <= 0;
+  next.disabled = idx >= records.length - 1;
+  const rec = records[idx];
+
+  body.innerHTML = "";
+  const titleBar = document.createElement("div");
+  titleBar.className = "dbg-rec-title";
+  titleBar.textContent = rec.label || "";
+  body.appendChild(titleBar);
+  body.appendChild(buildRequestBlock(rec));
+  body.appendChild(buildResponseBlock(rec));
+}
+
+function initDebugDrag() {
+  const drag = $("debugDrag");
+  const panel = $("debugPanel");
+  if (!drag || !panel) return;
+  let startX = 0, startW = 0, dragging = false;
+  drag.addEventListener("mousedown", (e) => {
+    dragging = true; startX = e.clientX; startW = panel.offsetWidth;
+    drag.classList.add("dragging"); e.preventDefault();
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging) return;
+    const w = Math.max(280, Math.min(640, startW - (e.clientX - startX)));
+    panel.style.width = w + "px"; state.debugPanel.width = w;
+  });
+  window.addEventListener("mouseup", () => {
+    dragging = false; drag.classList.remove("dragging");
+  });
 }
 
 // 把用户消息带回输入框，撤掉原消息及其后紧邻的错误回复，可修改后重发
@@ -869,16 +1100,25 @@ function resendMessage(div, msg) {
 
 function removePair(div, msg) {
   const idx = state.messages.indexOf(msg);
+  let assistantMsg = null;
   if (idx >= 0) {
     if (state.messages[idx + 1] && state.messages[idx + 1].role === "assistant") {
+      assistantMsg = state.messages[idx + 1];
       state.messages.splice(idx, 2);
     } else {
       state.messages.splice(idx, 1);
     }
   }
+  // 清理关联的调试报文记录
+  const linked = [msg, assistantMsg].filter(Boolean);
+  state.debugRecords = state.debugRecords.filter((r) => !linked.includes(r.linkedMsg));
+  if (state.debugPanel.index >= state.debugRecords.length) {
+    state.debugPanel.index = state.debugRecords.length - 1;
+  }
   const next = div.nextElementSibling;
   div.remove();
   if (next && next.classList.contains("assistant")) next.remove();
+  renderDebugPanel();
 }
 
 function addAssistantPlaceholder() {
@@ -1177,6 +1417,20 @@ async function sendMessage(text, images) {
       : { type: $("thinking").checked ? "enabled" : "disabled" },
   };
 
+  let rawSse = "";
+  const attachDebugRecord = (msg, status, raw) => {
+    const rec = pushDebugRecord({
+      kind: "chat",
+      label: `${currentModelLabel()} · ${status}`,
+      request: { method: "POST", url: "/api/chat", payload },
+      response: { status, raw: raw || "", contentType: "" },
+      linkedMsg: msg || null,
+    });
+    if (msg) msg.debugRecord = rec;
+    userMsg.debugRecord = rec;
+    return rec;
+  };
+
   const removeLoading = () => ui.bubble.querySelector(".loading")?.remove();
   const secsOf = (t) => t == null ? "-" : ((t - start) / 1000).toFixed(2) + "s";
 
@@ -1214,6 +1468,7 @@ async function sendMessage(text, images) {
         context_messages: apiMessages.length, request_id: requestId || "-",
       };
       state.messages.push(ui.msg);
+      attachDebugRecord(ui.msg, String(resp.status), raw);
       attachAssistantActions(ui.who, ui.msg, ui.bubble);
       renderMeta(ui.meta, ui.msg);
       updateStats();
@@ -1234,6 +1489,7 @@ async function sendMessage(text, images) {
         const line = buffer.slice(0, idx).trim();
         buffer = buffer.slice(idx + 1);
         if (!line || !line.startsWith("data:")) continue;
+        rawSse += line + "\n";
         const data = line.slice(5).trim();
         if (data === "[DONE]") continue;
         let chunk;
@@ -1270,6 +1526,7 @@ async function sendMessage(text, images) {
     if (!answer && !thinking) ui.bubble.textContent = "（空回复）";
     else applyAssistantView(ui.msg, ui.bubble);
     state.messages.push(ui.msg);
+    attachDebugRecord(ui.msg, "200", rawSse);
 
     const secs = (performance.now() - start) / 1000;
     const out = usage?.completion_tokens;
@@ -1326,6 +1583,8 @@ async function sendMessage(text, images) {
       };
     }
     state.messages.push(ui.msg);
+    const errRaw = (e?.message ? e.message + "\n" : "") + rawSse;
+    attachDebugRecord(ui.msg, e.name === "AbortError" ? "aborted" : "error", errRaw);
     attachAssistantActions(ui.who, ui.msg, ui.bubble);
     renderMeta(ui.meta, ui.msg);
     updateStats();
@@ -1405,6 +1664,13 @@ const refreshModelsBtn = $("refreshModels");
 if (refreshModelsBtn) refreshModelsBtn.addEventListener("click", fetchLiveModels);
 const pingBtn = $("pingModel");
 if (pingBtn) pingBtn.addEventListener("click", pingModel);
+const debugPrev = $("debugPrev");
+if (debugPrev) debugPrev.addEventListener("click", () => debugStep(-1));
+const debugNext = $("debugNext");
+if (debugNext) debugNext.addEventListener("click", () => debugStep(1));
+const debugClose = $("debugClose");
+if (debugClose) debugClose.addEventListener("click", closeDebugPanel);
+initDebugDrag();
 $("modalSearch").addEventListener("input", () => {
   if (state.modalMode === "provider") renderProviderList($("modalSearch").value);
   else renderModelList($("modalSearch").value);
@@ -1416,9 +1682,12 @@ $("clearChat").addEventListener("click", () => {
   state.messages = [];
   state.totalTokens = 0;
   state.pendingImages = [];
+  state.debugRecords = [];
+  state.debugPanel.index = -1;
   chatEl.innerHTML = '<div class="empty" id="emptyTip">对话已清空。</div>';
   renderPending();
   updateStats();
+  renderDebugPanel();
 });
 ["base", "thinking", "rememberKey", "streamToggle"].forEach((id) => {
   $(id).addEventListener("change", savePrefs);
