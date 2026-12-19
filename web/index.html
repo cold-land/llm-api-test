@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>LLM API Test</title>
+<link rel="stylesheet" href="vendor/katex.min.css">
+<link rel="stylesheet" href="vendor/highlight-dark.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<aside>
+  <div class="brand">
+    <h1>LLM API Test <span class="ver">v0.1.0</span></h1>
+    <div class="sub">OpenAI 兼容 · Workers 转发 · 流式对话</div>
+  </div>
+
+  <div class="catalog-status">
+    <span id="catalogState" class="cs-text">正在更新服务商目录…</span>
+    <button class="ghost cs-refresh" id="refreshCatalog" type="button" title="重新从上游拉取服务商目录">刷新</button>
+  </div>
+
+  <div class="field">
+    <label>服务商</label>
+    <div class="select-wrap">
+      <input type="text" id="providerInput" placeholder="选择或搜索服务商" autocomplete="off">
+      <button class="pick-btn" id="pickProvider" type="button">更多</button>
+      <div class="dropdown" id="providerDrop" hidden></div>
+    </div>
+  </div>
+
+  <div class="field">
+    <label>Base URL（可修改）</label>
+    <input type="text" id="base" placeholder="https://api.example.com/v1" autocomplete="off">
+  </div>
+
+  <div class="field">
+    <label>模型（可搜索选择，也可手动输入）</label>
+    <div class="select-wrap">
+      <input type="text" id="model" placeholder="选择或填写模型编码" autocomplete="off">
+      <button class="pick-btn" id="refreshModels" type="button" title="从上游实时拉取模型列表">拉取</button>
+      <button class="pick-btn" id="pickModel" type="button">更多</button>
+      <div class="dropdown" id="modelDrop" hidden></div>
+    </div>
+    <div id="modelBadges" class="model-badges" hidden></div>
+    <div id="modelNote" class="model-note" hidden></div>
+  </div>
+
+  <div class="field">
+    <label>API Key</label>
+    <div class="row">
+      <input type="password" id="key" placeholder="粘贴 API Key" autocomplete="off">
+      <button class="icon-btn" id="toggleKey" type="button" title="显示/隐藏">👁</button>
+    </div>
+  </div>
+
+  <div class="field">
+    <label>选项</label>
+    <div class="row" style="flex-wrap:wrap">
+      <label class="checkbox"><input type="checkbox" id="rememberKey"> 记住 Key</label>
+      <label class="checkbox"><input type="checkbox" id="thinking"> 思考模式</label>
+      <label class="checkbox"><input type="checkbox" id="streamToggle" checked> 流式对话</label>
+      <span id="thinkingTag" class="tag" hidden>强制思考</span>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="item"><span class="num" id="statRounds">0</span><span class="lbl">对话轮数</span></div>
+    <div class="item"><span class="num" id="statTokens">0</span><span class="lbl">累计 tokens</span></div>
+  </div>
+
+  <div class="row">
+    <button class="ghost" id="clearChat" type="button">清空对话</button>
+    <button class="ghost" id="exportCsv" type="button">导出 CSV</button>
+  </div>
+</aside>
+
+<main>
+  <section class="chat" id="chat">
+    <div class="empty" id="emptyTip">
+      选择服务商、模型，填写 Key 后开始测试。<br>
+      支持图片输入（拖拽 / 粘贴 / 点选，多模态模型）；消息下方显示耗时、首字延迟、吞吐与 tokens 用量。
+    </div>
+  </section>
+
+  <div class="composer">
+    <div class="pending" id="pending"></div>
+    <div class="row">
+      <button class="icon-btn" id="attach" type="button" title="添加图片">📎</button>
+      <input type="file" id="fileInput" accept="image/*" multiple hidden>
+      <textarea id="input" placeholder="输入消息，回车发送，Shift+回车换行，可粘贴 / 拖拽图片"></textarea>
+      <button id="send" type="button">发送</button>
+      <button id="stop" type="button" class="danger" disabled>停止</button>
+    </div>
+    <div class="hint">接口走相对路径 /api/chat 由 Worker 转发；目录来自 models.dev，缓存于 KV，可点「刷新」手动拉取最新。</div>
+  </div>
+</main>
+
+<!-- 通用选择弹窗 -->
+<div class="mask" id="mask" hidden>
+  <div class="modal">
+    <div class="modal-head">
+      <h3 id="modalTitle">选择</h3>
+      <input type="search" id="modalSearch" placeholder="搜索名称或编码…" autocomplete="off">
+    </div>
+    <div class="modal-list" id="modalList"></div>
+  </div>
+</div>
+
+<script src="vendor/marked.umd.js"></script>
+<script src="vendor/purify.min.js"></script>
+<script src="vendor/katex.min.js"></script>
+<script src="vendor/highlight.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

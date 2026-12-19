@@ -1,0 +1,9 @@
+# Wrangler 本地状态与缓存
+.wrangler/
+.dev.vars
+
+# 本地依赖（如本地安装 wrangler）
+node_modules/
+
+# 日志
+*.log

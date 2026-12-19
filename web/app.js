@@ -1,0 +1,1298 @@
+// 官方归类强制思考的模型：思考不可关闭（兜底，目录 reasoning 优先）
+const FORCED_THINKING = new Set([
+  "glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx",
+  "glm-4.7", "glm-4.7-flash", "glm-4.7-flashx", "glm-4.5v",
+]);
+
+const MOD_LABEL = { text: "文", image: "图", audio: "音", video: "视", pdf: "PDF" };
+
+// 指标口径：zh 用于界面对照表，en 用于 CSV 表头与复制
+const METRIC_FIELDS = [
+  { key: "timestamp", zh: "时间", en: "timestamp" },
+  { key: "model", zh: "模型", en: "model" },
+  { key: "status", zh: "状态", en: "status" },
+  { key: "error", zh: "错误", en: "error" },
+  { key: "total_time", zh: "总时长", en: "total_time" },
+  { key: "ttfb", zh: "首包", en: "ttfb" },
+  { key: "first_token", zh: "首字", en: "first_token" },
+  { key: "reasoning_time", zh: "思考耗时", en: "reasoning_time" },
+  { key: "prompt_tokens", zh: "输入", en: "prompt_tokens" },
+  { key: "completion_tokens", zh: "输出", en: "completion_tokens" },
+  { key: "total_tokens", zh: "合计", en: "total_tokens" },
+  { key: "reasoning_tokens", zh: "思考", en: "reasoning_tokens" },
+  { key: "cached_tokens", zh: "缓存", en: "cached_tokens" },
+  { key: "throughput", zh: "吞吐", en: "throughput" },
+  { key: "context_messages", zh: "上下文", en: "context_messages" },
+  { key: "request_id", zh: "请求 ID", en: "request_id" },
+];
+
+function csvEsc(v) {
+  const s = v == null ? "" : String(v);
+  return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+function metricsCsvRow(metrics) {
+  return METRIC_FIELDS.map((f) => csvEsc(metrics?.[f.key] ?? "-")).join(",");
+}
+
+function modelBadgesHtml(m) {
+  if (!m) return "";
+  const tags = (m.modalities || []).map((x) => `<span class="tag-mod" title="${x}">${MOD_LABEL[x] || x}</span>`).join("");
+  const reason = m.reasoning ? `<span class="tag-mod tag-reason" title="支持思考">✦</span>` : "";
+  return tags + reason;
+}
+
+const $ = (id) => document.getElementById(id);
+const chatEl = $("chat");
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+const AUDIO_EXT = /\.(mp3|wav|ogg|oga|m4a|flac|opus|aac)(\?|#|$)/i;
+const VIDEO_EXT = /\.(mp4|webm|mov|mkv|ogv|m4v)(\?|#|$)/i;
+const PDF_EXT = /\.pdf(\?|#|$)/i;
+
+function kindFromUrl(url) {
+  if (AUDIO_EXT.test(url)) return "audio";
+  if (VIDEO_EXT.test(url)) return "video";
+  if (PDF_EXT.test(url)) return "pdf";
+  return null;
+}
+
+// 从 delta/message 对象归一化结构化媒体字段（OpenAI 兼容：audio/video/file 及其 _url 形式）
+function collectMediaFromDelta(delta, out) {
+  if (!delta || typeof delta !== "object") return;
+  const push = (kind, src) => { if (src && !out.some((x) => x.src === src)) out.push({ kind, src }); };
+  const handle = (field, kind) => {
+    const v = delta[field];
+    if (typeof v === "string") push(kind, v);
+    else if (v && typeof v === "object") {
+      if (v.url) push(kind, v.url);
+      else if (v.data) {
+        const fmt = v.format || v.encoding || (kind === "audio" ? "wav" : "mp4");
+        push(kind, `data:${kind}/${fmt};base64,${v.data}`);
+      }
+    }
+  };
+  handle("audio", "audio"); handle("audio_url", "audio");
+  handle("video", "video"); handle("video_url", "video");
+  const file = delta.file ?? delta.file_url;
+  if (typeof file === "string") { const k = kindFromUrl(file); if (k) push(k, file); }
+  else if (file && typeof file === "object" && file.url) { const k = kindFromUrl(file.url); if (k) push(k, file.url); }
+}
+
+// 从文本/Markdown 扫描媒体链接
+function collectMediaFromText(text, out) {
+  if (!text) return;
+  const re = /https?:\/\/[^\s)>\]"'`]+/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const url = m[0].replace(/[.,，。；;]+$/, "");
+    const kind = kindFromUrl(url);
+    if (kind && !out.some((x) => x.src === url)) out.push({ kind, src: url });
+  }
+}
+
+function renderMedia(container, media) {
+  container.innerHTML = "";
+  (media || []).forEach((item) => {
+    if (item.kind === "audio") {
+      const a = document.createElement("audio");
+      a.controls = true; a.src = item.src; container.appendChild(a);
+    } else if (item.kind === "video") {
+      const v = document.createElement("video");
+      v.controls = true; v.src = item.src; container.appendChild(v);
+    } else if (item.kind === "pdf") {
+      const wrap = document.createElement("div");
+      wrap.className = "media-pdf";
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.textContent = "预览 PDF";
+      const frame = document.createElement("iframe");
+      frame.hidden = true; frame.src = item.src; frame.title = "PDF 预览";
+      const link = document.createElement("a");
+      link.href = item.src; link.target = "_blank"; link.rel = "noopener noreferrer"; link.textContent = "在新窗口打开 PDF";
+      btn.addEventListener("click", () => {
+        frame.hidden = !frame.hidden;
+        btn.textContent = frame.hidden ? "预览 PDF" : "收起预览";
+      });
+      wrap.appendChild(btn); wrap.appendChild(link); wrap.appendChild(frame);
+      container.appendChild(wrap);
+    }
+  });
+}
+
+// 抽离公式与代码块占位：代码内的 $ 不参与公式识别，公式源码先暂存，marked 只处理剩余文本
+function extractMath(text) {
+  const blocks = [];
+  const codeStore = [];
+  text = text.replace(/```[\s\S]*?```/g, (m) => { codeStore.push(m); return `@@CODE${codeStore.length - 1}@@`; });
+  text = text.replace(/`[^`\n]*`/g, (m) => { codeStore.push(m); return `@@CODE${codeStore.length - 1}@@`; });
+  const grab = (re, display) => {
+    text = text.replace(re, (m, src) => {
+      blocks.push({ src: src.trim(), display });
+      return `@@MATH${blocks.length - 1}@@`;
+    });
+  };
+  grab(/\$\$([\s\S]+?)\$\$/g, true);
+  grab(/\\\[([\s\S]+?)\\\]/g, true);
+  grab(/(?<!\$)\$([^\$\n]+?)\$(?!\$)/g, false);
+  grab(/\\\(([^\\\n]+?)\\\)/g, false);
+  text = text.replace(/@@CODE(\d+)@@/g, (m, i) => codeStore[+i]);
+  return { text, blocks };
+}
+
+function renderMathBlock(src, display) {
+  if (typeof katex === "undefined") return `<code>${escapeHtml(src)}</code>`;
+  try {
+    return katex.renderToString(src, { displayMode: display, throwOnError: false, output: "html" });
+  } catch {
+    return `<code>${escapeHtml(src)}</code>`;
+  }
+}
+
+// Markdown + 数学公式渲染；库缺失时回退纯文本
+function renderMarkdownInto(el, text) {
+  if (!text) { el.textContent = ""; return; }
+  if (typeof marked === "undefined" || typeof DOMPurify === "undefined") {
+    el.textContent = text;
+    return;
+  }
+  const extracted = extractMath(text);
+  let html = marked.parse(extracted.text, { gfm: true, breaks: true, async: false });
+  html = DOMPurify.sanitize(html, { ADD_ATTR: ["target", "rel"] });
+  extracted.blocks.forEach((b, i) => {
+    html = html.split(`@@MATH${i}@@`).join(renderMathBlock(b.src, b.display));
+  });
+  el.innerHTML = html;
+  el.querySelectorAll("a[href]").forEach((a) => {
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+  });
+  if (typeof hljs !== "undefined") {
+    el.querySelectorAll("pre code").forEach((block) => {
+      try { hljs.highlightElement(block); } catch {}
+    });
+  }
+}
+
+const state = {
+  messages: [],
+  sending: false,
+  controller: null,
+  cooldownUntil: 0,
+  cooldownTimer: null,
+  pendingImages: [],
+  totalTokens: 0,
+  providers: [],
+  catalog: { state: "loading", count: 0, updatedAt: "", message: "" },
+  provider: null,        // 当前服务商对象
+  keys: {},              // 按服务商 id 记忆的 Key
+  modelId: "",           // 选中模型 id（发送用）
+  modelReasoning: false,
+  modalMode: "provider", // provider | model
+  liveModels: null,      // 上游实时模型 id 列表；null=未拉取/失败回退目录，[]=成功但为空
+  liveNote: "",          // 实时拉取状态文案
+};
+
+// ===== 目录加载 =====
+async function fetchCatalog() {
+  try {
+    const resp = await fetch("/api/providers");
+    const data = resp.ok ? await resp.json() : { state: "error", count: 0, updatedAt: "", message: "目录暂不可用", providers: [] };
+    state.providers = data.providers || [];
+    state.catalog = {
+      state: data.state || "error",
+      count: data.count ?? state.providers.length,
+      updatedAt: data.updatedAt || "",
+      message: data.message || "",
+    };
+  } catch (e) {
+    state.providers = [];
+    state.catalog = { state: "error", count: 0, updatedAt: "", message: "无法连接本地服务" };
+  }
+  renderCatalogStatus();
+  renderProviderDrop("");
+}
+
+// 轮询直到目录不再处于 loading
+async function waitCatalog() {
+  for (let i = 0; i < 25; i++) {
+    await fetchCatalog();
+    if (state.catalog.state !== "loading") return;
+    await new Promise((r) => setTimeout(r, 600));
+  }
+}
+
+function renderCatalogStatus() {
+  const c = state.catalog;
+  const el = $("catalogState");
+  el.className = "cs-text " + c.state;
+  let text;
+  if (c.state === "loading") text = "正在更新服务商目录…";
+  else if (c.state === "online") text = `已加载 ${c.count} 家 · 更新于 ${c.updatedAt || "-"}`;
+  else if (c.state === "cached") text = `本地缓存 · 更新于 ${c.updatedAt || "-"}`;
+  else text = c.message || "目录暂不可用";
+  el.textContent = text;
+}
+
+// ===== 同款自定义下拉浮层 =====
+function ddItem({ name, sub, badges, active, offline, onClick }) {
+  const div = document.createElement("div");
+  div.className = "dd-item" + (active ? " active" : "") + (offline ? " offline" : "");
+  const main = document.createElement("div");
+  main.className = "main";
+  const n = document.createElement("div"); n.className = "name"; n.textContent = name;
+  const s = document.createElement("div"); s.className = "sub"; s.textContent = sub || "";
+  main.appendChild(n); main.appendChild(s);
+  div.appendChild(main);
+  if (badges) {
+    const b = document.createElement("div"); b.className = "badges"; b.innerHTML = badges; div.appendChild(b);
+  }
+  div.addEventListener("click", () => { onClick(); closeDrops(); });
+  return div;
+}
+
+function providerCandidates(kw) {
+  const k = kw.trim().toLowerCase();
+  const match = (p) => !k || p.name.toLowerCase().includes(k) || p.id.toLowerCase().includes(k);
+  const featured = state.providers.filter((p) => p.featured && match(p));
+  const others = state.providers.filter((p) => !p.featured && match(p));
+  return [...featured, ...others];
+}
+
+function renderProviderDrop(q) {
+  const box = $("providerDrop");
+  box.innerHTML = "";
+  const list = providerCandidates(q);
+  list.forEach((p) => box.appendChild(ddItem({
+    name: p.name, sub: `${p.id} · ${(p.models || []).length} 个模型`,
+    active: state.provider?.id === p.id,
+    onClick: () => selectProvider(p),
+  })));
+  box.appendChild(ddItem({
+    name: "自定义（手动填写）", sub: "手填 Base URL 与模型",
+    active: state.provider?.id === "custom",
+    onClick: () => selectProvider({ id: "custom", name: "自定义（手动填写）", baseUrl: "", models: [] }),
+  }));
+  if (!list.length) {
+    const e = document.createElement("div"); e.className = "dd-empty"; e.textContent = "无匹配服务商"; box.appendChild(e);
+  }
+}
+
+function modelNote(m) {
+  if (!m.available) return "实时未列出";
+  if (!m.match) return "目录未收录";
+  return "";
+}
+
+function renderModelDrop(q) {
+  const box = $("modelDrop");
+  box.innerHTML = "";
+  const models = buildMergedModels();
+  const k = q.trim().toLowerCase();
+  const match = (m) => !k || m.id.toLowerCase().includes(k) || (m.name || "").toLowerCase().includes(k);
+  const filtered = models.filter(match);
+  filtered.forEach((m) => {
+    const badges = modelBadgesHtml(m);
+    const note = modelNote(m);
+    box.appendChild(ddItem({
+      name: m.name || m.id, sub: note ? `${m.id} · ${note}` : m.id, badges,
+      active: state.modelId === m.id, offline: !m.available,
+      onClick: () => selectModel(m),
+    }));
+  });
+  if (!filtered.length) {
+    const e = document.createElement("div"); e.className = "dd-empty"; e.textContent = "无匹配模型，可直接手动输入"; box.appendChild(e);
+  }
+}
+
+function closeDrops() { $("providerDrop").hidden = true; $("modelDrop").hidden = true; }
+
+function findProvider(id) {
+  return state.providers.find((p) => p.id === id);
+}
+
+// ===== 服务商选择 =====
+function openProviderModal() {
+  state.modalMode = "provider";
+  $("modalTitle").textContent = "选择服务商";
+  $("modalSearch").value = "";
+  renderProviderList("");
+  $("mask").hidden = false;
+  $("modalSearch").focus();
+}
+
+function renderProviderList(q) {
+  const list = $("modalList");
+  list.innerHTML = "";
+  const kw = q.trim().toLowerCase();
+  const match = (p) => !kw || p.name.toLowerCase().includes(kw) || p.id.toLowerCase().includes(kw);
+  const featured = state.providers.filter((p) => p.featured && match(p));
+  const others = state.providers.filter((p) => !p.featured && match(p));
+
+  if (featured.length) {
+    const t = document.createElement("div");
+    t.className = "group-title"; t.textContent = "常用";
+    list.appendChild(t);
+    featured.forEach((p) => list.appendChild(providerItem(p)));
+  }
+  if (others.length) {
+    const t = document.createElement("div");
+    t.className = "group-title"; t.textContent = "全部";
+    list.appendChild(t);
+    others.forEach((p) => list.appendChild(providerItem(p)));
+  }
+  // 自定义
+  const custom = providerItem({ id: "custom", name: "自定义（手动填写）", baseUrl: "", models: [], featured: false }, true);
+  list.appendChild(custom);
+
+  if (!featured.length && !others.length) {
+    const e = document.createElement("div");
+    e.className = "empty-list"; e.textContent = "无匹配服务商";
+    list.appendChild(e);
+  }
+}
+
+function providerItem(p, isCustom) {
+  const div = document.createElement("div");
+  div.className = "item" + (state.provider && state.provider.id === p.id ? " active" : "");
+  div.innerHTML = `
+    <div class="main">
+      <div class="name"></div>
+      <div class="sub"></div>
+    </div>`;
+  div.querySelector(".name").textContent = p.name;
+  div.querySelector(".sub").textContent = isCustom ? "手填 Base URL 与模型" : `${p.id} · ${(p.models || []).length} 个模型`;
+  div.addEventListener("click", () => { selectProvider(p); closeModal(); });
+  return div;
+}
+
+// 切换前把当前服务商的 Key 存入其槽位（不勾选则不记）
+function rememberCurrentKey() {
+  const id = state.provider?.id;
+  if (!id) return;
+  const k = $("key").value.trim();
+  if ($("rememberKey").checked && k) state.keys[id] = k;
+  else delete state.keys[id];
+}
+
+function selectProvider(p) {
+  rememberCurrentKey();
+  state.provider = p;
+  $("providerInput").value = p.name;
+  $("base").value = p.baseUrl || "";
+  // 切换服务商，清空模型与实时列表
+  state.modelId = "";
+  $("model").value = "";
+  state.liveModels = null;
+  state.liveNote = "";
+  // 回填该服务商已记的 Key，没有则清空
+  $("key").value = state.keys[p.id] || "";
+  renderModelDrop("");
+  renderModelBadges();
+  refreshThinkingUI();
+  savePrefs();
+}
+
+// ===== 模型选择 =====
+function openModelModal() {
+  if (!state.provider || state.provider.id === "custom") {
+    // 自定义服务商：模型直接手填，聚焦输入框
+    $("model").focus();
+    return;
+  }
+  state.modalMode = "model";
+  $("modalTitle").textContent = `选择模型 · ${state.provider.name}`;
+  $("modalSearch").value = "";
+  renderModelList("");
+  $("mask").hidden = false;
+  $("modalSearch").focus();
+}
+
+function modelGroup(id) {
+  const idx = id.indexOf("/");
+  return idx > 0 ? id.slice(0, idx) : "";
+}
+
+function renderModelList(q) {
+  const list = $("modalList");
+  list.innerHTML = "";
+  const models = buildMergedModels();
+  const kw = q.trim().toLowerCase();
+  const match = (m) => !kw || m.id.toLowerCase().includes(kw) || (m.name || "").toLowerCase().includes(kw);
+  const filtered = models.filter(match);
+
+  // 按前缀分组
+  const groups = new Map();
+  filtered.forEach((m) => {
+    const g = modelGroup(m.id) || "模型";
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(m);
+  });
+
+  if (!filtered.length) {
+    const e = document.createElement("div");
+    e.className = "empty-list"; e.textContent = "无匹配模型，可直接手动输入";
+    list.appendChild(e);
+    return;
+  }
+  for (const [g, ms] of groups) {
+    const t = document.createElement("div");
+    t.className = "group-title"; t.textContent = g;
+    list.appendChild(t);
+    ms.forEach((m) => list.appendChild(modelItem(m)));
+  }
+}
+
+function modelItem(m) {
+  const div = document.createElement("div");
+  div.className = "item" + (state.modelId === m.id ? " active" : "") + (!m.available ? " offline" : "");
+  const note = modelNote(m);
+  div.innerHTML = `
+    <div class="main">
+      <div class="name"></div>
+      <div class="sub"></div>
+    </div>
+    <div class="badges">${modelBadgesHtml(m)}</div>`;
+  div.querySelector(".name").textContent = m.name || m.id;
+  div.querySelector(".sub").textContent = note ? `${m.id} · ${note}` : m.id;
+  div.addEventListener("click", () => { selectModel(m); closeModal(); });
+  return div;
+}
+
+function selectModel(m) {
+  state.modelId = m.id;
+  state.modelReasoning = !!m.reasoning;
+  $("model").value = m.name || m.id;
+  renderModelBadges();
+  refreshThinkingUI();
+  savePrefs();
+}
+
+function closeModal() { $("mask").hidden = true; }
+
+// ===== 思考状态 =====
+function normModelId(s) {
+  return String(s || "").trim().toLowerCase().replace(/\s+/g, "");
+}
+
+// 目录 A（models.dev，带元数据）与实时 B（上游 /models）合并：
+// A∩B 正常挂元数据；A−B 置灰仍可选；B−A 正常但无元数据；B 未拉取(null)时全部按目录处理、不判灰。
+function buildMergedModels() {
+  const catalog = state.provider?.models || [];
+  const live = Array.isArray(state.liveModels) ? state.liveModels : null;
+  const liveSet = live ? new Set(live.map(normModelId)) : null;
+  const out = [];
+  const used = new Set();
+  catalog.forEach((m) => {
+    const nid = normModelId(m.id);
+    used.add(nid);
+    const available = liveSet ? liveSet.has(nid) : true;
+    out.push({
+      id: m.id, name: m.name || m.id,
+      modalities: m.modalities, reasoning: m.reasoning,
+      match: true, available,
+    });
+  });
+  if (liveSet) {
+    live.forEach((id) => {
+      const nid = normModelId(id);
+      if (used.has(nid)) return;
+      out.push({ id, name: id, modalities: undefined, reasoning: false, match: false, available: true });
+    });
+  }
+  out.sort((a, b) => (a.available === b.available ? a.id.localeCompare(b.id) : a.available ? -1 : 1));
+  return out;
+}
+
+function currentModelObj() {
+  return buildMergedModels().find((m) => m.id === state.modelId) || null;
+}
+
+function renderModelBadges() {
+  const box = $("modelBadges");
+  const html = modelBadgesHtml(currentModelObj());
+  box.innerHTML = html;
+  box.hidden = !html;
+  renderModelNote();
+}
+
+function renderModelNote() {
+  const el = $("modelNote");
+  if (!el) return;
+  el.textContent = state.liveNote || "";
+  el.hidden = !state.liveNote;
+}
+
+async function fetchLiveModels() {
+  const base = $("base").value.trim();
+  if (!base) { alert("请先填写 Base URL"); return; }
+  const key = $("key").value.trim();
+  const btn = $("refreshModels");
+  if (btn) btn.disabled = true;
+  state.liveNote = "正在拉取…";
+  renderModelNote();
+  try {
+    const resp = await fetch("/api/models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, base }),
+    });
+    if (!resp.ok) {
+      state.liveModels = null;
+      state.liveNote = `实时拉取失败（HTTP ${resp.status}），已用目录`;
+    } else {
+      const data = await resp.json();
+      const list = Array.isArray(data?.data) ? data.data
+        : Array.isArray(data?.models) ? data.models
+        : Array.isArray(data) ? data : [];
+      const ids = list.map((x) => (typeof x === "string" ? x : x?.id)).filter(Boolean).map(String);
+      state.liveModels = ids;
+      state.liveNote = `实时 ${ids.length} 个模型`;
+    }
+  } catch (e) {
+    state.liveModels = null;
+    state.liveNote = "实时拉取失败（网络），已用目录";
+  }
+  if (btn) btn.disabled = false;
+  renderModelNote();
+  renderModelDrop("");
+  renderModelBadges();
+  if (!$("mask").hidden) renderModelList($("modalSearch").value);
+}
+
+function currentModelLabel() {
+  const m = currentModelObj();
+  return m?.name || state.modelId || "模型";
+}
+
+// 仅含音频/视频等、无文本能力的模型不属于对话接口，当前不支持测试；信息缺失或手填模型放行
+function isChatModel(m) {
+  if (!m || !Array.isArray(m.modalities) || !m.modalities.length) return true;
+  return m.modalities.includes("text");
+}
+
+function refreshThinkingUI() {
+  const forced = FORCED_THINKING.has(state.modelId);
+  const cb = $("thinking");
+  cb.disabled = forced;
+  $("thinkingTag").hidden = !forced;
+  // 默认关闭深度思考；仅强制思考模型置灰并保持开启，其余由用户手动勾选
+  if (forced) cb.checked = true;
+}
+
+// ===== 持久化 =====
+function savePrefs() {
+  rememberCurrentKey();
+  const pref = {
+    provider: state.provider?.id || "",
+    base: $("base").value,
+    model: state.modelId,
+    modelLabel: $("model").value,
+    thinking: $("thinking").checked,
+    remember: $("rememberKey").checked,
+    stream: $("streamToggle").checked,
+    keys: state.keys,
+  };
+  localStorage.setItem("llm-api-test-prefs", JSON.stringify(pref));
+}
+
+function loadPrefs() {
+  let p = {};
+  try { p = JSON.parse(localStorage.getItem("llm-api-test-prefs") || "{}"); } catch {}
+  state.keys = (p.keys && typeof p.keys === "object") ? p.keys : {};
+  // 兼容旧版：顶层单个 Key 迁移到自定义槽位
+  if (p.key && !Object.keys(state.keys).length) state.keys["custom"] = p.key;
+  if (p.provider) {
+    const prov = findProvider(p.provider);
+    if (prov) selectProvider(prov);
+    else if (p.provider === "custom") selectProvider({ id: "custom", name: "自定义（手动填写）", baseUrl: "", models: [] });
+  }
+  if (p.base) $("base").value = p.base;
+  if (p.model) {
+    state.modelId = p.model;
+    $("model").value = p.modelLabel || p.model;
+  }
+  if (p.remember) $("rememberKey").checked = true;
+  $("streamToggle").checked = p.stream !== false;
+  renderModelBadges();
+  refreshThinkingUI();
+}
+
+// ===== 渲染 =====
+function addMessage(msg) {
+  const div = document.createElement("div");
+  div.className = "msg " + msg.role;
+  const who = document.createElement("div");
+  who.className = "who";
+  who.textContent = msg.role === "user" ? "我" : currentModelLabel();
+  if (msg.role === "assistant") {
+    const badges = modelBadgesHtml(currentModelObj());
+    if (badges) {
+      const b = document.createElement("span");
+      b.className = "who-badges";
+      b.innerHTML = badges;
+      who.appendChild(b);
+    }
+  }
+  div.appendChild(who);
+  if (msg.images && msg.images.length) {
+    const th = document.createElement("div");
+    th.className = "thumbs";
+    msg.images.forEach((u) => {
+      const img = document.createElement("img");
+      img.src = u; th.appendChild(img);
+    });
+    div.appendChild(th);
+  }
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  if (msg.role === "assistant") applyAssistantView(msg, bubble);
+  else bubble.textContent = msg.content || "";
+  div.appendChild(bubble);
+
+  if (msg.role === "assistant") {
+    const media = document.createElement("div");
+    media.className = "media";
+    renderMedia(media, msg.media);
+    div.appendChild(media);
+  }
+
+  if (msg.role === "user") {
+    div._msg = msg;
+    const actions = document.createElement("div");
+    actions.className = "msg-actions";
+    const btnEdit = document.createElement("button");
+    btnEdit.type = "button"; btnEdit.textContent = "编辑";
+    btnEdit.addEventListener("click", () => editAndResend(div, msg));
+    const btnResend = document.createElement("button");
+    btnResend.type = "button"; btnResend.textContent = "重发";
+    btnResend.addEventListener("click", () => resendMessage(div, msg));
+    actions.appendChild(btnEdit); actions.appendChild(btnResend);
+    div.appendChild(actions);
+  } else {
+    div._msg = msg;
+    attachAssistantActions(who, msg, bubble);
+  }
+
+  chatEl.appendChild(div);
+  $("emptyTip")?.remove();
+  chatEl.scrollTop = chatEl.scrollHeight;
+  return bubble;
+}
+
+function applyAssistantView(msg, bubble) {
+  if (msg.view === "source") {
+    bubble.classList.add("source");
+    bubble.textContent = msg.content || "";
+  } else {
+    bubble.classList.remove("source");
+    renderMarkdownInto(bubble, msg.content || "");
+  }
+}
+
+function attachAssistantActions(who, msg, bubble) {
+  const actions = document.createElement("div");
+  actions.className = "who-actions";
+  const btnToggle = document.createElement("button");
+  btnToggle.type = "button";
+  const btnCopy = document.createElement("button");
+  btnCopy.type = "button"; btnCopy.textContent = "复制源码";
+  const renderToggleLabel = () => {
+    btnToggle.textContent = msg.view === "source" ? "返回渲染" : "查看源码";
+  };
+  renderToggleLabel();
+  btnToggle.addEventListener("click", () => {
+    msg.view = msg.view === "source" ? "render" : "source";
+    applyAssistantView(msg, bubble);
+    renderToggleLabel();
+  });
+  btnCopy.addEventListener("click", async () => {
+    await copyText(msg.content || "");
+    btnCopy.textContent = "已复制";
+    setTimeout(() => { btnCopy.textContent = "复制源码"; }, 1200);
+  });
+  actions.appendChild(btnToggle); actions.appendChild(btnCopy);
+  who.appendChild(actions);
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch {
+    const ta = document.createElement("textarea");
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } catch {}
+    ta.remove(); return false;
+  }
+}
+
+// 把用户消息带回输入框，撤掉原消息及其后紧邻的错误回复，可修改后重发
+function editAndResend(div, msg) {
+  $("input").value = msg.content || "";
+  state.pendingImages = [...(msg.images || [])];
+  renderPending();
+  removePair(div, msg);
+  $("input").focus();
+}
+
+// 不回填输入框，原样再发一次
+function resendMessage(div, msg) {
+  removePair(div, msg);
+  sendMessage(msg.content || "", [...(msg.images || [])]);
+}
+
+function removePair(div, msg) {
+  const idx = state.messages.indexOf(msg);
+  if (idx >= 0) {
+    if (state.messages[idx + 1] && state.messages[idx + 1].role === "assistant") {
+      state.messages.splice(idx, 2);
+    } else {
+      state.messages.splice(idx, 1);
+    }
+  }
+  const next = div.nextElementSibling;
+  div.remove();
+  if (next && next.classList.contains("assistant")) next.remove();
+}
+
+function addAssistantPlaceholder() {
+  const div = document.createElement("div");
+  div.className = "msg assistant";
+  const m = currentModelObj();
+  const who = document.createElement("div");
+  who.className = "who";
+  const label = document.createElement("span");
+  label.textContent = currentModelLabel();
+  who.appendChild(label);
+  const badges = modelBadgesHtml(m);
+  if (badges) {
+    const b = document.createElement("span");
+    b.className = "who-badges";
+    b.innerHTML = badges;
+    who.appendChild(b);
+  }
+  div.appendChild(who);
+  const thinkingEl = document.createElement("details");
+  thinkingEl.className = "thinking";
+  thinkingEl.style.display = "none";
+  thinkingEl.innerHTML = "<summary>思考过程</summary><div class='body'></div>";
+  div.appendChild(thinkingEl);
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  const loading = document.createElement("div");
+  loading.className = "loading";
+  loading.innerHTML = "<span class='spinner'></span><span>正在等待回复…</span>";
+  bubble.appendChild(loading);
+  div.appendChild(bubble);
+  const media = document.createElement("div");
+  media.className = "media";
+  div.appendChild(media);
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  div.appendChild(meta);
+  const assistantMsg = { role: "assistant", content: "", view: "render", metrics: null, media: [] };
+  div._msg = assistantMsg;
+  chatEl.appendChild(div);
+  $("emptyTip")?.remove();
+  chatEl.scrollTop = chatEl.scrollHeight;
+  return { div, who, bubble, media, thinkingEl, meta, msg: assistantMsg };
+}
+
+function renderMeta(meta, msg) {
+  const m = msg.metrics || {};
+  meta.innerHTML = "";
+  const summary = document.createElement("div");
+  summary.className = "meta-summary";
+  const statusCls = String(m.status).startsWith("200") ? "ok" : "err";
+  summary.innerHTML = `<span class="${statusCls}">${escapeHtml(m.status ?? "-")}</span>` +
+    `<span>总时长 ${escapeHtml(m.total_time ?? "-")}</span>` +
+    `<span>输出 ${escapeHtml(m.completion_tokens ?? "-")}</span>`;
+  const btnDetail = document.createElement("button");
+  btnDetail.type = "button"; btnDetail.textContent = "详情";
+  const btnCopy = document.createElement("button");
+  btnCopy.type = "button"; btnCopy.textContent = "复制";
+  summary.appendChild(btnDetail); summary.appendChild(btnCopy);
+  meta.appendChild(summary);
+
+  const detail = document.createElement("div");
+  detail.className = "meta-detail";
+  detail.hidden = true;
+  const table = document.createElement("table");
+  table.className = "metric-table";
+  METRIC_FIELDS.forEach((f) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${escapeHtml(f.zh)}</td><td class="en">${escapeHtml(f.en)}</td><td>${escapeHtml(m[f.key] ?? "-")}</td>`;
+    table.appendChild(tr);
+  });
+  const btnCsv = document.createElement("button");
+  btnCsv.type = "button"; btnCsv.textContent = "复制 CSV";
+  detail.appendChild(table); detail.appendChild(btnCsv);
+  meta.appendChild(detail);
+
+  btnDetail.addEventListener("click", () => {
+    detail.hidden = !detail.hidden;
+    btnDetail.textContent = detail.hidden ? "详情" : "收起";
+  });
+  const copyCsvLine = async () => {
+    const lines = [METRIC_FIELDS.map((f) => f.en).join(","), metricsCsvRow(m)];
+    await copyText(lines.join("\n"));
+  };
+  btnCopy.addEventListener("click", async () => {
+    await copyCsvLine();
+    btnCopy.textContent = "已复制";
+    setTimeout(() => { btnCopy.textContent = "复制"; }, 1200);
+  });
+  btnCsv.addEventListener("click", async () => {
+    await copyCsvLine();
+    btnCsv.textContent = "已复制";
+    setTimeout(() => { btnCsv.textContent = "复制 CSV"; }, 1200);
+  });
+}
+
+function exportCsv() {
+  const rows = state.messages.filter((x) => x.role === "assistant");
+  if (!rows.length) { alert("当前没有可导出的记录"); return; }
+  const header = METRIC_FIELDS.map((f) => f.en).join(",");
+  const lines = [header, ...rows.map((x) => metricsCsvRow(x.metrics))];
+  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  a.href = URL.createObjectURL(blob);
+  a.download = `llm-api-test-${stamp}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function updateStats() {
+  $("statRounds").textContent = state.messages.filter((m) => m.role === "assistant").length;
+  $("statTokens").textContent = state.totalTokens;
+}
+
+function friendlyErrorText(status, raw) {
+  let outer = {};
+  try { outer = JSON.parse(raw); } catch {}
+  let detail = typeof outer.error === "string" ? outer.error : (outer.error || raw || "");
+  let code = null;
+  try {
+    const inner = JSON.parse(detail);
+    code = inner.error?.code ?? inner.code;
+    detail = inner.error?.message || inner.message || detail;
+  } catch {}
+  const codeMap = {
+    "1302": "并发数过高（同时请求太多）",
+    "1303": "请求频率过高，请放慢节奏",
+    "1305": "模型当前繁忙/访问量过大，稍后再试",
+    "1304": "今日调用次数已达上限",
+    "1308": "用量上限已达，等待重置",
+    "1310": "周/月额度已用完",
+    "1113": "账户欠费或无资源包",
+    "1311": "当前套餐不含该模型",
+  };
+  let head;
+  if (code != null && codeMap[String(code)]) {
+    head = `${status} · ${codeMap[String(code)]}（错误码 ${code}）`;
+  } else {
+    const map = {
+      401: "401 · API Key 无效或已过期",
+      403: "403 · 无权限 / 套餐欠费 / 该模型未开通",
+      404: "404 · 模型不存在或已下线",
+      429: "429 · 触发限流（免费模型通常并发=1）",
+      500: "500 · 上游服务器错误",
+      502: "502 · 网关错误",
+      503: "503 · 服务暂不可用",
+    };
+    head = map[status] || (status ? status + " · 请求失败" : "请求失败");
+  }
+  return detail ? `${head}：${detail}` : head;
+}
+
+// ===== 锁定 UI =====
+function setSendingUI(on) {
+  $("send").disabled = on;
+  $("stop").disabled = !on;
+  $("input").placeholder = on ? "正在回复…（上一条结束后才能发送）" : "输入消息，回车发送，Shift+回车换行，可粘贴 / 拖拽图片";
+  if (!on) $("send").textContent = "发送";
+}
+
+function markBusy(on) {
+  localStorage.setItem("llm-api-test-busy", on ? "1" : "0");
+}
+
+function startCooldown(secs) {
+  state.cooldownUntil = Date.now() + secs * 1000;
+  const sendBtn = $("send");
+  sendBtn.disabled = true;
+  $("stop").disabled = true;
+  $("input").placeholder = "请求受限，冷却中…";
+  if (state.cooldownTimer) clearInterval(state.cooldownTimer);
+  state.cooldownTimer = setInterval(() => {
+    const left = Math.max(0, (state.cooldownUntil - Date.now()) / 1000);
+    if (left <= 0) {
+      clearInterval(state.cooldownTimer);
+      state.cooldownTimer = null;
+      sendBtn.textContent = "发送";
+      if (!state.sending) setSendingUI(false);
+    } else {
+      sendBtn.textContent = `冷却中 ${left.toFixed(0)}s`;
+    }
+  }, 200);
+}
+
+window.addEventListener("storage", (e) => {
+  if (e.key !== "llm-api-test-busy") return;
+  const busy = e.newValue === "1";
+  if (busy && !state.sending) {
+    $("send").disabled = true;
+    $("stop").disabled = true;
+    $("input").placeholder = "另一标签页正在回复…";
+  } else if (!busy && !state.sending && Date.now() >= state.cooldownUntil) {
+    setSendingUI(false);
+  }
+});
+
+// ===== 图片 =====
+function readFileAsDataURL(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = () => reject(fr.error);
+    fr.readAsDataURL(file);
+  });
+}
+
+function renderPending() {
+  const box = $("pending");
+  box.innerHTML = "";
+  box.style.display = state.pendingImages.length ? "flex" : "none";
+  state.pendingImages.forEach((u) => {
+    const img = document.createElement("img");
+    img.src = u;
+    box.appendChild(img);
+  });
+}
+
+async function addFiles(files) {
+  for (const f of files) {
+    if (!f.type.startsWith("image/")) continue;
+    state.pendingImages.push(await readFileAsDataURL(f));
+  }
+  renderPending();
+}
+
+function buildContent(text, images) {
+  if (!images || !images.length) return text;
+  const arr = [];
+  if (text) arr.push({ type: "text", text });
+  images.forEach((u) => arr.push({ type: "image_url", image_url: { url: u } }));
+  return arr;
+}
+
+// ===== 发送 =====
+function send() {
+  if (state.sending) return;
+  if (Date.now() < state.cooldownUntil) return;
+  const text = $("input").value.trim();
+  const images = [...state.pendingImages];
+  if (!text && !images.length) return;
+  sendMessage(text, images);
+}
+
+async function sendMessage(text, images) {
+  if (state.sending) return;
+  if (Date.now() < state.cooldownUntil) return;
+  const key = $("key").value.trim();
+  const base = $("base").value.trim();
+  const model = (state.modelId || $("model").value).trim();
+
+  if (!key) { alert("请先填写 API Key"); return; }
+  if (!base) { alert("请填写 Base URL"); return; }
+  if (!model) { alert("请选择或填写模型编码"); return; }
+  if (!isChatModel(currentModelObj())) { alert("该模型为音频/视频等非对话接口，当前工具不支持测试"); return; }
+
+  const userMsg = { role: "user", content: text, images };
+  state.messages.push(userMsg);
+  addMessage(userMsg);
+  $("input").value = "";
+  state.pendingImages = [];
+  renderPending();
+
+  state.sending = true;
+  markBusy(true);
+  setSendingUI(true);
+
+  const start = performance.now();
+  let firstChunk = null, firstContent = null, firstReasoning = null;
+  let upstreamModel = null;
+  const ui = addAssistantPlaceholder();
+  let answer = "";
+  let thinking = "";
+  let usage = null;
+  let requestId = "";
+  let renderTimer = null;
+  let lastRender = 0;
+  const mediaList = [];
+  const streaming = $("streamToggle").checked;
+
+  state.controller = new AbortController();
+
+  const apiMessages = state.messages.map((m) => ({
+    role: m.role,
+    content: buildContent(m.content, m.images),
+  }));
+
+  const forced = FORCED_THINKING.has(model);
+  const payload = {
+    key, base, model,
+    messages: apiMessages,
+    temperature: 1.0,
+    stream: streaming,
+    thinking: forced
+      ? { type: "enabled" }
+      : { type: $("thinking").checked ? "enabled" : "disabled" },
+  };
+
+  const removeLoading = () => ui.bubble.querySelector(".loading")?.remove();
+  const secsOf = (t) => t == null ? "-" : ((t - start) / 1000).toFixed(2) + "s";
+
+  const scheduleRender = () => {
+    if (!streaming) return;
+    const now = performance.now();
+    const flush = () => {
+      lastRender = performance.now();
+      renderMarkdownInto(ui.bubble, answer);
+    };
+    if (now - lastRender >= 200) flush();
+    else if (!renderTimer) {
+      renderTimer = setTimeout(() => { renderTimer = null; flush(); }, 200 - (now - lastRender));
+    }
+  };
+
+  try {
+    const resp = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: state.controller.signal,
+    });
+    requestId = resp.headers.get("x-request-id") || "";
+
+    if (!resp.ok) {
+      const raw = await resp.text();
+      const errText = friendlyErrorText(resp.status, raw);
+      removeLoading();
+      ui.bubble.textContent = "（未收到回复，见下方错误）";
+      const secs = (performance.now() - start) / 1000;
+      ui.msg.metrics = {
+        timestamp: new Date().toISOString(), model, status: String(resp.status),
+        error: errText, total_time: secs.toFixed(2) + "s",
+        context_messages: apiMessages.length, request_id: requestId || "-",
+      };
+      state.messages.push(ui.msg);
+      attachAssistantActions(ui.who, ui.msg, ui.bubble);
+      renderMeta(ui.meta, ui.msg);
+      updateStats();
+      finish(resp.status === 429 ? 2.5 : 0);
+      return;
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (!line || !line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (data === "[DONE]") continue;
+        let chunk;
+        try { chunk = JSON.parse(data); } catch { continue; }
+
+        if (firstChunk === null) { firstChunk = performance.now(); removeLoading(); }
+        if (chunk.model) upstreamModel = chunk.model;
+
+        const delta = chunk.choices?.[0]?.delta;
+        if (delta?.reasoning_content) {
+          if (firstReasoning === null) firstReasoning = performance.now();
+          thinking += delta.reasoning_content;
+          ui.thinkingEl.style.display = "block";
+          ui.thinkingEl.querySelector(".body").textContent = thinking;
+        }
+        if (delta?.content) {
+          if (firstContent === null) { firstContent = performance.now(); removeLoading(); }
+          answer += delta.content;
+          if (!ui.bubble.querySelector(".loading") && !ui.bubble.innerHTML) ui.bubble.textContent = answer;
+          scheduleRender();
+          chatEl.scrollTop = chatEl.scrollHeight;
+        }
+        if (chunk.usage) usage = chunk.usage;
+        collectMediaFromDelta(delta, mediaList);
+      }
+    }
+
+    if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
+    removeLoading();
+    ui.msg.content = answer;
+    collectMediaFromText(answer, mediaList);
+    ui.msg.media = mediaList;
+    renderMedia(ui.media, mediaList);
+    if (!answer && !thinking) ui.bubble.textContent = "（空回复）";
+    else applyAssistantView(ui.msg, ui.bubble);
+    state.messages.push(ui.msg);
+
+    const secs = (performance.now() - start) / 1000;
+    const out = usage?.completion_tokens;
+    const total = usage?.total_tokens;
+    const reasoningT = usage?.completion_tokens_details?.reasoning_tokens;
+    const cached = usage?.prompt_tokens_details?.cached_tokens ?? usage?.cached_tokens;
+    if (typeof total === "number") state.totalTokens += total;
+    let throughput = "-";
+    if (out && firstContent != null) {
+      const genSecs = (performance.now() - firstContent) / 1000;
+      if (genSecs > 0) throughput = (out / genSecs).toFixed(1) + " tokens/s";
+    } else if (out && secs > 0) {
+      throughput = (out / secs).toFixed(1) + " tokens/s";
+    }
+    ui.msg.metrics = {
+      timestamp: new Date().toISOString(),
+      model: upstreamModel || model,
+      status: "200",
+      error: "-",
+      total_time: secs.toFixed(2) + "s",
+      ttfb: secsOf(firstChunk),
+      first_token: secsOf(firstContent),
+      reasoning_time: (firstReasoning != null && firstContent != null) ? ((firstContent - firstReasoning) / 1000).toFixed(2) + "s" : "-",
+      prompt_tokens: usage ? String(usage.prompt_tokens ?? "-") : "-",
+      completion_tokens: out != null ? String(out) : "-",
+      total_tokens: typeof total === "number" ? String(total) : "-",
+      reasoning_tokens: reasoningT != null ? String(reasoningT) : "-",
+      cached_tokens: cached != null ? String(cached) : "-",
+      throughput,
+      context_messages: apiMessages.length,
+      request_id: requestId || "-",
+    };
+    attachAssistantActions(ui.who, ui.msg, ui.bubble);
+    renderMeta(ui.meta, ui.msg);
+    updateStats();
+  } catch (e) {
+    removeLoading();
+    const secs = (performance.now() - start) / 1000;
+    ui.msg.content = answer;
+    collectMediaFromText(answer, mediaList);
+    ui.msg.media = mediaList;
+    renderMedia(ui.media, mediaList);
+    if (e.name === "AbortError") {
+      if (answer) applyAssistantView(ui.msg, ui.bubble);
+      ui.msg.metrics = {
+        timestamp: new Date().toISOString(), model, status: "aborted", error: "已手动停止",
+        total_time: secs.toFixed(2) + "s", context_messages: apiMessages.length, request_id: requestId || "-",
+      };
+    } else {
+      ui.bubble.textContent = "（网络错误）";
+      ui.msg.metrics = {
+        timestamp: new Date().toISOString(), model, status: "error", error: e.message || String(e),
+        total_time: secs.toFixed(2) + "s", context_messages: apiMessages.length, request_id: requestId || "-",
+      };
+    }
+    state.messages.push(ui.msg);
+    attachAssistantActions(ui.who, ui.msg, ui.bubble);
+    renderMeta(ui.meta, ui.msg);
+    updateStats();
+  }
+  finish();
+
+  function finish(cooldownSecs) {
+    state.sending = false;
+    markBusy(false);
+    state.controller = null;
+    if (cooldownSecs > 0) startCooldown(cooldownSecs);
+    else setSendingUI(false);
+    savePrefs();
+  }
+}
+
+function stop() { state.controller?.abort(); }
+
+// ===== 事件绑定 =====
+$("send").addEventListener("click", send);
+$("stop").addEventListener("click", stop);
+$("input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+});
+$("input").addEventListener("paste", (e) => {
+  const imgs = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+  if (imgs.length) { e.preventDefault(); addFiles(imgs); }
+});
+$("attach").addEventListener("click", () => $("fileInput").click());
+$("fileInput").addEventListener("change", (e) => { addFiles([...e.target.files]); e.target.value = ""; });
+$("toggleKey").addEventListener("click", () => {
+  const k = $("key");
+  k.type = k.type === "password" ? "text" : "password";
+});
+$("pickProvider").addEventListener("click", openProviderModal);
+$("pickModel").addEventListener("click", openModelModal);
+$("providerInput").addEventListener("focus", () => { closeDrops(); renderProviderDrop(""); $("providerDrop").hidden = false; });
+$("providerInput").addEventListener("input", () => { closeDrops(); renderProviderDrop($("providerInput").value); $("providerDrop").hidden = false; });
+$("model").addEventListener("focus", () => { closeDrops(); renderModelDrop(""); $("modelDrop").hidden = false; });
+document.addEventListener("click", (e) => { if (!e.target.closest(".select-wrap")) closeDrops(); });
+$("refreshCatalog").addEventListener("click", async () => {
+  try { await fetch("/api/providers/refresh", { method: "POST" }); } catch {}
+  await waitCatalog();
+  if (state.provider) { const p = findProvider(state.provider.id) || state.provider; selectProvider(p); }
+});
+const refreshModelsBtn = $("refreshModels");
+if (refreshModelsBtn) refreshModelsBtn.addEventListener("click", fetchLiveModels);
+$("modalSearch").addEventListener("input", () => {
+  if (state.modalMode === "provider") renderProviderList($("modalSearch").value);
+  else renderModelList($("modalSearch").value);
+});
+$("mask").addEventListener("click", (e) => { if (e.target === $("mask")) closeModal(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeModal(); closeDrops(); } });
+
+$("clearChat").addEventListener("click", () => {
+  state.messages = [];
+  state.totalTokens = 0;
+  state.pendingImages = [];
+  chatEl.innerHTML = '<div class="empty" id="emptyTip">对话已清空。</div>';
+  renderPending();
+  updateStats();
+});
+["base", "thinking", "rememberKey", "streamToggle"].forEach((id) => {
+  $(id).addEventListener("change", savePrefs);
+});
+$("exportCsv").addEventListener("click", exportCsv);
+// 模型手填：同步 id 并过滤浮层
+$("model").addEventListener("input", () => {
+  state.modelId = $("model").value.trim();
+  renderModelDrop($("model").value);
+  $("modelDrop").hidden = false;
+  renderModelBadges();
+  refreshThinkingUI();
+});
+
+// 拖拽上传
+["dragover", "dragenter"].forEach((ev) => {
+  chatEl.addEventListener(ev, (e) => { e.preventDefault(); chatEl.classList.add("dragover"); });
+});
+["dragleave", "drop"].forEach((ev) => {
+  chatEl.addEventListener(ev, (e) => { e.preventDefault(); chatEl.classList.remove("dragover"); });
+});
+chatEl.addEventListener("drop", (e) => {
+  const files = [...(e.dataTransfer?.files || [])];
+  if (files.length) addFiles(files);
+});
+
+// ===== 初始化 =====
+(async function init() {
+  await waitCatalog();
+  loadPrefs();
+  refreshThinkingUI();
+  updateStats();
+  localStorage.setItem("llm-api-test-busy", "0");
+})();

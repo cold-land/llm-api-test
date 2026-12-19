@@ -1,0 +1,22 @@
+name = "llm-api-test"
+main = "worker/index.js"
+compatibility_date = "2026-12-19"
+
+# 静态前端目录；ASSETS 绑定供 Worker 兜底读取静态文件。
+[assets]
+directory = "./web"
+binding = "ASSETS"
+# 仅 API 路径先进 Worker，其余静态文件由 CDN 直出。
+run_worker_first = ["/api/*"]
+# 单页应用：未匹配的路径回退到 index.html。
+not_found_handling = "single-page-application"
+
+# 目录缓存 KV（可选，不绑定也能部署运行）。
+# 不绑 KV 时：站点只读仓库内置的 web/data/catalog.snapshot.json，
+# 手动刷新的在线结果不会持久化，下次仍读回仓库快照。
+# 需要持久化目录缓存时：
+#   1. 在 Cloudflare 创建 KV 命名空间；
+#   2. 取消下面三行注释，把 id 填进这里。
+# [[kv_namespaces]]
+# binding = "CATALOG_CACHE"
+# id = "<YOUR_KV_NAMESPACE_ID>"
