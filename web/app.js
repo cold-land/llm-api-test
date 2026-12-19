@@ -194,7 +194,7 @@ const state = {
   liveModels: null,      // 上游实时模型 id 列表；null=未拉取/失败回退目录，[]=成功但为空
   liveNote: "",          // 实时拉取状态文案
   debugRecords: [],      // 调试报文记录（会话内存，不写 localStorage，刷新即清空）
-  debugPanel: { open: false, index: -1, width: 380, view: "agg" }, // view: agg | raw
+  debugPanel: { open: false, index: -1, width: 380, view: "agg", reqView: "agg" }, // view/reqView: agg | raw
 };
 
 // ===== 目录加载（浏览器 localStorage 缓存 + 后端快照）=====
@@ -947,14 +947,26 @@ function buildRequestBlock(rec) {
   const tag = document.createElement("span"); tag.className = "dbg-tag";
   tag.textContent = `${rec.request.method} ${rec.request.url}`;
   const spacer = document.createElement("span"); spacer.className = "spacer";
-  const btnCopy = document.createElement("button");
-  btnCopy.type = "button"; btnCopy.textContent = "复制 JSON";
-  head.appendChild(title); head.appendChild(tag); head.appendChild(spacer); head.appendChild(btnCopy);
-  block.appendChild(head);
 
   const redacted = redactPayload(rec.request.payload);
-  const params = document.createElement("div");
-  params.className = "dbg-params";
+
+  const segAgg = document.createElement("button");
+  segAgg.type = "button"; segAgg.textContent = "聚合";
+  const segRaw = document.createElement("button");
+  segRaw.type = "button"; segRaw.textContent = "原始";
+  const syncReq = () => {
+    segAgg.classList.toggle("active", state.debugPanel.reqView === "agg");
+    segRaw.classList.toggle("active", state.debugPanel.reqView === "raw");
+  };
+  segAgg.addEventListener("click", () => { state.debugPanel.reqView = "agg"; renderDebugPanel(); });
+  segRaw.addEventListener("click", () => { state.debugPanel.reqView = "raw"; renderDebugPanel(); });
+
+  const btnCopy = document.createElement("button");
+  btnCopy.type = "button"; btnCopy.textContent = "复制 JSON";
+  head.appendChild(title); head.appendChild(tag); head.appendChild(spacer);
+  head.appendChild(segAgg); head.appendChild(segRaw); head.appendChild(btnCopy);
+  block.appendChild(head);
+
   const paramRows = [
     ["model", redacted.model],
     ["base", redacted.base],
@@ -964,38 +976,61 @@ function buildRequestBlock(rec) {
     ["thinking", redacted.thinking != null ? JSON.stringify(redacted.thinking) : ""],
     ["max_tokens", redacted.max_tokens],
   ].filter(([, v]) => v !== undefined && v !== "");
-  paramRows.forEach(([k, v]) => {
-    const row = document.createElement("div"); row.className = "prow";
-    const kEl = document.createElement("span"); kEl.className = "k"; kEl.textContent = k;
-    const vEl = document.createElement("span"); vEl.className = "v"; vEl.textContent = String(v);
-    row.appendChild(kEl); row.appendChild(vEl);
-    params.appendChild(row);
-  });
-  block.appendChild(params);
 
-  const msgs = Array.isArray(redacted.messages) ? redacted.messages : [];
-  msgs.forEach((m, mi) => {
-    const details = document.createElement("details");
-    details.className = "dbg-msg" + (mi === msgs.length - 1 ? " highlight" : "");
-    const summary = document.createElement("summary");
-    const role = document.createElement("span"); role.className = "dbg-role"; role.textContent = m.role || "?";
-    const idx = document.createElement("span"); idx.className = "dbg-idx"; idx.textContent = `#${mi + 1}`;
-    const preview = document.createElement("span"); preview.className = "dbg-preview";
-    preview.textContent = msgContentPreview(m.content);
-    summary.appendChild(role); summary.appendChild(idx); summary.appendChild(preview);
-    const raw = document.createElement("div"); raw.className = "dbg-raw";
-    const pre = document.createElement("pre"); pre.className = "dbg-pre"; pre.style.maxHeight = "220px";
-    pre.textContent = msgContentRaw(m.content);
-    raw.appendChild(pre);
-    details.appendChild(summary); details.appendChild(raw);
-    block.appendChild(details);
-  });
+  const bodyWrap = document.createElement("div");
+  bodyWrap.className = "dbg-block-body";
+
+  if (state.debugPanel.reqView === "raw") {
+    const pre = document.createElement("pre");
+    pre.className = "dbg-pre sse";
+    pre.textContent = JSON.stringify(redacted, null, 2);
+    bodyWrap.appendChild(pre);
+  } else {
+    if (paramRows.length) {
+      const params = document.createElement("details");
+      params.className = "dbg-params-fold";
+      const ps = document.createElement("summary"); ps.textContent = "请求参数";
+      const pbox = document.createElement("div"); pbox.className = "dbg-params";
+      paramRows.forEach(([k, v]) => {
+        const row = document.createElement("div"); row.className = "prow";
+        const kEl = document.createElement("span"); kEl.className = "k"; kEl.textContent = k;
+        const vEl = document.createElement("span"); vEl.className = "v"; vEl.textContent = String(v);
+        row.appendChild(kEl); row.appendChild(vEl); pbox.appendChild(row);
+      });
+      params.appendChild(ps); params.appendChild(pbox);
+      bodyWrap.appendChild(params);
+    }
+
+    const msgs = Array.isArray(redacted.messages) ? redacted.messages : [];
+    const list = document.createElement("div");
+    list.className = "dbg-msg-list";
+    msgs.forEach((m, mi) => {
+      const details = document.createElement("details");
+      details.className = "dbg-msg" + (mi === msgs.length - 1 ? " highlight" : "");
+      if (mi === msgs.length - 1) details.open = true;
+      const summary = document.createElement("summary");
+      const role = document.createElement("span"); role.className = "dbg-role"; role.textContent = m.role || "?";
+      const idx = document.createElement("span"); idx.className = "dbg-idx"; idx.textContent = `#${mi + 1}`;
+      const preview = document.createElement("span"); preview.className = "dbg-preview";
+      preview.textContent = msgContentPreview(m.content);
+      summary.appendChild(role); summary.appendChild(idx); summary.appendChild(preview);
+      const raw = document.createElement("div"); raw.className = "dbg-raw";
+      const pre = document.createElement("pre"); pre.className = "dbg-pre"; pre.style.maxHeight = "220px";
+      pre.textContent = msgContentRaw(m.content);
+      raw.appendChild(pre);
+      details.appendChild(summary); details.appendChild(raw);
+      list.appendChild(details);
+    });
+    bodyWrap.appendChild(list);
+  }
+  block.appendChild(bodyWrap);
 
   btnCopy.addEventListener("click", async () => {
     await copyText(JSON.stringify(redacted, null, 2));
     btnCopy.textContent = "已复制";
     setTimeout(() => { btnCopy.textContent = "复制 JSON"; }, 1200);
   });
+  syncReq();
   return block;
 }
 
@@ -1080,6 +1115,9 @@ function buildResponseBlock(rec) {
   head.appendChild(title); head.appendChild(tag); head.appendChild(spacer);
   head.appendChild(segAgg); head.appendChild(segRaw); head.appendChild(btnCopy);
   block.appendChild(head);
+  const bodyWrap = document.createElement("div");
+  bodyWrap.className = "dbg-block-body";
+  block.appendChild(bodyWrap);
 
   const useRaw = state.debugPanel.view === "raw" || !aggregated;
 
@@ -1087,13 +1125,13 @@ function buildResponseBlock(rec) {
     const pre = document.createElement("pre");
     pre.className = "dbg-pre sse";
     pre.textContent = rec.response.raw || "(空响应)";
-    block.appendChild(pre);
+    bodyWrap.appendChild(pre);
   } else {
-    if (parsed.answer) block.appendChild(makeSeg("正文", parsed.answer));
+    if (parsed.answer) bodyWrap.appendChild(makeSeg("正文", parsed.answer));
     if (parsed.thinking) {
       const seg = makeSeg("思考", parsed.thinking);
       seg.classList.add("dbg-seg-thinking");
-      block.appendChild(seg);
+      bodyWrap.appendChild(seg);
     }
     const rows = usageRows(parsed.usage);
     if (rows.length) {
@@ -1108,7 +1146,7 @@ function buildResponseBlock(rec) {
         row.appendChild(kEl); row.appendChild(vEl); box.appendChild(row);
       });
       seg.appendChild(st); seg.appendChild(box);
-      block.appendChild(seg);
+      bodyWrap.appendChild(seg);
     }
     const details = document.createElement("details");
     details.className = "dbg-raw-frames";
@@ -1117,7 +1155,7 @@ function buildResponseBlock(rec) {
     pre.className = "dbg-pre sse";
     pre.textContent = rec.response.raw || "(空响应)";
     details.appendChild(summary); details.appendChild(pre);
-    block.appendChild(details);
+    bodyWrap.appendChild(details);
   }
 
   btnCopy.addEventListener("click", async () => {
