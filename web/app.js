@@ -188,6 +188,7 @@ const state = {
   catalog: { state: "loading", count: 0, updatedAt: "", message: "" },
   provider: null,        // 当前服务商对象
   keys: {},              // 按服务商 id 记忆的 Key
+  advStore: {},          // 按服务商 id 记忆的高级请求配置（头/参数/原始 JSON）
   modelId: "",           // 选中模型 id（发送用）
   modelReasoning: false,
   modalMode: "provider", // provider | model
@@ -426,6 +427,7 @@ function rememberCurrentKey() {
 
 function selectProvider(p) {
   rememberCurrentKey();
+  rememberCurrentAdv();
   state.provider = p;
   $("providerInput").value = p.name;
   $("base").value = p.baseUrl || "";
@@ -437,6 +439,7 @@ function selectProvider(p) {
   clearPingNote();
   // 回填该服务商已记的 Key，没有则清空
   $("key").value = state.keys[p.id] || "";
+  renderAdvForm(state.advStore[p.id]);
   renderModelDrop("");
   renderModelBadges();
   refreshThinkingUI();
@@ -727,9 +730,90 @@ function refreshThinkingUI() {
   if (forced) cb.checked = true;
 }
 
+// ===== 高级请求配置（按服务商记忆）=====
+function numAdvVal(id) {
+  const v = $(id).value.trim();
+  if (v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function collectAdvFromDOM() {
+  const headers = Array.from(document.querySelectorAll("#advHeaders .adv-hdr-row"))
+    .map((r) => ({
+      name: r.querySelector(".adv-h-name").value.trim(),
+      value: r.querySelector(".adv-h-value").value,
+    }))
+    .filter((h) => h.name);
+  const params = {};
+  const tp = numAdvVal("advTopP"); if (tp != null) params.top_p = tp;
+  const mt = numAdvVal("advMaxTokens"); if (mt != null) params.max_tokens = mt;
+  const fp = numAdvVal("advFreq"); if (fp != null) params.frequency_penalty = fp;
+  const pp = numAdvVal("advPres"); if (pp != null) params.presence_penalty = pp;
+  const stopRaw = $("advStop").value.trim();
+  if (stopRaw) params.stop = stopRaw.includes(",") ? stopRaw.split(",").map((s) => s.trim()).filter(Boolean) : stopRaw;
+  const sd = numAdvVal("advSeed"); if (sd != null) params.seed = sd;
+  return { headers, params, rawText: $("advRaw").value };
+}
+
+function renderAdvForm(cfg) {
+  cfg = cfg || { headers: [], params: {}, rawText: "" };
+  const box = $("advHeaders");
+  box.innerHTML = "";
+  (cfg.headers || []).forEach((h) => addHeaderRow(h.name, h.value));
+  const setNum = (id, v) => { $(id).value = v == null ? "" : v; };
+  setNum("advTopP", cfg.params?.top_p);
+  setNum("advMaxTokens", cfg.params?.max_tokens);
+  setNum("advFreq", cfg.params?.frequency_penalty);
+  setNum("advPres", cfg.params?.presence_penalty);
+  const stop = cfg.params?.stop;
+  $("advStop").value = Array.isArray(stop) ? stop.join(", ") : (stop || "");
+  setNum("advSeed", cfg.params?.seed);
+  $("advRaw").value = cfg.rawText || "";
+}
+
+function addHeaderRow(name, value) {
+  const row = document.createElement("div");
+  row.className = "adv-hdr-row";
+  const n = document.createElement("input");
+  n.className = "adv-h-name"; n.placeholder = "头名称"; n.value = name || ""; n.autocomplete = "off";
+  const v = document.createElement("input");
+  v.className = "adv-h-value"; v.placeholder = "值"; v.value = value || ""; v.autocomplete = "off";
+  const del = document.createElement("button");
+  del.className = "icon-btn adv-h-del"; del.type = "button"; del.textContent = "✕"; del.title = "删除";
+  del.addEventListener("click", () => { row.remove(); savePrefs(); });
+  row.appendChild(n); row.appendChild(v); row.appendChild(del);
+  $("advHeaders").appendChild(row);
+}
+
+// 组装请求：合并自定义头与额外 body 字段（表单优先，原始 JSON 只补未填字段）
+function buildExtraPayload() {
+  const cfg = collectAdvFromDOM();
+  const extraHeaders = cfg.headers;
+  const RESERVED = new Set(["model", "messages", "stream", "thinking", "temperature", "key", "base", "max_tokens"]);
+  let rawObj = {};
+  const rawText = (cfg.rawText || "").trim();
+  if (rawText) { try { rawObj = JSON.parse(rawText); } catch { rawObj = {}; } }
+  const extraBody = {};
+  if (rawObj && typeof rawObj === "object") {
+    for (const [k, v] of Object.entries(rawObj)) {
+      if (!RESERVED.has(k)) extraBody[k] = v;
+    }
+  }
+  Object.assign(extraBody, cfg.params);
+  return { extraHeaders, extraBody };
+}
+
+function rememberCurrentAdv() {
+  const id = state.provider?.id;
+  if (!id) return;
+  state.advStore[id] = collectAdvFromDOM();
+}
+
 // ===== 持久化 =====
 function savePrefs() {
   rememberCurrentKey();
+  rememberCurrentAdv();
   const pref = {
     provider: state.provider?.id || "",
     base: $("base").value,
@@ -739,6 +823,7 @@ function savePrefs() {
     remember: $("rememberKey").checked,
     stream: $("streamToggle").checked,
     keys: state.keys,
+    advStore: state.advStore,
   };
   localStorage.setItem("llm-api-test-prefs", JSON.stringify(pref));
 }
@@ -747,6 +832,7 @@ function loadPrefs() {
   let p = {};
   try { p = JSON.parse(localStorage.getItem("llm-api-test-prefs") || "{}"); } catch {}
   state.keys = (p.keys && typeof p.keys === "object") ? p.keys : {};
+  state.advStore = (p.advStore && typeof p.advStore === "object") ? p.advStore : {};
   // 兼容旧版：顶层单个 Key 迁移到自定义槽位
   if (p.key && !Object.keys(state.keys).length) state.keys["custom"] = p.key;
   if (p.provider) {
@@ -761,6 +847,7 @@ function loadPrefs() {
   }
   if (p.remember) $("rememberKey").checked = true;
   $("streamToggle").checked = p.stream !== false;
+  if (!p.provider) renderAdvForm(state.advStore[p.provider]);
   renderModelBadges();
   refreshThinkingUI();
 }
@@ -1553,6 +1640,7 @@ async function sendMessage(text, images) {
   }));
 
   const forced = FORCED_THINKING.has(model);
+  const extra = buildExtraPayload();
   const payload = {
     key, base, model,
     messages: apiMessages,
@@ -1561,6 +1649,8 @@ async function sendMessage(text, images) {
     thinking: forced
       ? { type: "enabled" }
       : { type: $("thinking").checked ? "enabled" : "disabled" },
+    extraHeaders: extra.extraHeaders,
+    extraBody: extra.extraBody,
   };
 
   let rawSse = "";
@@ -1844,6 +1934,13 @@ $("clearChat").addEventListener("click", () => {
   $(id).addEventListener("change", savePrefs);
 });
 $("exportCsv").addEventListener("click", exportCsv);
+
+// 高级请求区：添加头、参数与原始 JSON 变更即保存
+$("advAddHeader").addEventListener("click", () => { addHeaderRow(); savePrefs(); });
+["advTopP", "advMaxTokens", "advFreq", "advPres", "advStop", "advSeed", "advRaw"].forEach((id) => {
+  $(id).addEventListener("input", savePrefs);
+});
+$("advHeaders").addEventListener("input", savePrefs);
 // 模型手填：同步 id 并过滤浮层
 $("model").addEventListener("input", () => {
   state.modelId = $("model").value.trim();

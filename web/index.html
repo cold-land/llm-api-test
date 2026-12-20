@@ -13,7 +13,7 @@
 
 <aside>
   <div class="brand">
-    <h1>LLM API Test <span class="ver">v0.3.3</span></h1>
+    <h1>LLM API Test <span class="ver">v0.3.4</span></h1>
     <div class="sub">OpenAI 兼容 · Workers 转发 · 流式对话</div>
   </div>
 
@@ -69,6 +69,32 @@
       <span id="thinkingTag" class="tag" hidden>强制思考</span>
     </div>
   </div>
+
+  <details class="adv-fold" id="advFold">
+    <summary>高级请求</summary>
+    <div class="adv-body">
+      <div class="adv-section">
+        <div class="adv-section-title">请求头</div>
+        <div id="advHeaders"></div>
+        <button class="pick-btn" id="advAddHeader" type="button">+ 添加请求头</button>
+      </div>
+      <div class="adv-section">
+        <div class="adv-section-title">请求参数（留空不发送）</div>
+        <div class="adv-grid">
+          <label>top_p<input type="number" id="advTopP" step="0.01" min="0" max="1" placeholder="如 0.9"></label>
+          <label>max_tokens<input type="number" id="advMaxTokens" step="1" min="1" placeholder="如 2048"></label>
+          <label>frequency_penalty<input type="number" id="advFreq" step="0.1" placeholder="0"></label>
+          <label>presence_penalty<input type="number" id="advPres" step="0.1" placeholder="0"></label>
+          <label>stop<input type="text" id="advStop" placeholder="逗号分隔，如 A, B"></label>
+          <label>seed<input type="number" id="advSeed" step="1" placeholder="随机"></label>
+        </div>
+      </div>
+      <div class="adv-section">
+        <div class="adv-section-title">原始 JSON 兜底（补充表单未填字段）</div>
+        <textarea id="advRaw" rows="4" placeholder='{"top_p":0.9,"custom_field":"x"}'></textarea>
+      </div>
+    </div>
+  </details>
 
   <div class="stats">
     <div class="item"><span class="num" id="statRounds">0</span><span class="lbl">对话轮数</span></div>

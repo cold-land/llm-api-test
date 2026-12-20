@@ -66,17 +66,39 @@ async function handleChat(request) {
     body.temperature = req.temperature;
   }
   if (req.thinking != null) body.thinking = req.thinking;
-  if (Number.isFinite(req.max_tokens) && req.max_tokens > 0) body.max_tokens = req.max_tokens;
+
+  // 合并前端额外 body 字段（表单/原始 JSON），不覆盖核心字段
+  const RESERVED_BODY = new Set(["model", "messages", "stream", "thinking", "temperature", "key", "base"]);
+  const extraBody = (req.extraBody && typeof req.extraBody === "object") ? req.extraBody : {};
+  for (const [k, v] of Object.entries(extraBody)) {
+    if (RESERVED_BODY.has(k)) continue;
+    if (!(k in body)) body[k] = v;
+  }
+
+  // 自定义请求头：屏蔽受限 / 安全相关头，避免覆盖鉴权与传输控制
+  const BLOCKED_HDR = new Set([
+    "host", "content-length", "authorization", "content-type", "accept",
+    "connection", "transfer-encoding", "accept-encoding", "cookie", "referer",
+    "origin", "upgrade", "via", "sec-websocket", "sec-fetch-mode",
+    "sec-fetch-site", "sec-fetch-dest", "sec-ch-ua",
+  ]);
+  const upstreamHeaders = {
+    Authorization: "Bearer " + key,
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  for (const h of (Array.isArray(req.extraHeaders) ? req.extraHeaders : [])) {
+    const n = String(h?.name || "").trim();
+    if (!n) continue;
+    if (BLOCKED_HDR.has(n.toLowerCase())) continue;
+    upstreamHeaders[n] = String(h?.value ?? "");
+  }
 
   let upstream;
   try {
     upstream = await fetch(base + "/chat/completions", {
       method: "POST",
-      headers: {
-        Authorization: "Bearer " + key,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
+      headers: upstreamHeaders,
       body: JSON.stringify(body),
     });
   } catch (err) {
