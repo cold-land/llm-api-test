@@ -13,20 +13,18 @@
 
 <aside>
   <div class="brand">
-    <h1>LLM API Test <span class="ver">v0.3.4</span></h1>
+    <h1>LLM API Test <span class="ver">v0.3.5</span></h1>
     <div class="sub">OpenAI 兼容 · Workers 转发 · 流式对话</div>
   </div>
 
-  <div class="catalog-status">
-    <span id="catalogState" class="cs-text">正在更新服务商目录…</span>
-    <button class="ghost cs-refresh" id="refreshCatalog" type="button" title="重新从上游拉取服务商目录">刷新</button>
-  </div>
+  <div id="statusLine" class="status-line" hidden></div>
 
   <div class="field">
     <label>服务商</label>
     <div class="select-wrap">
       <input type="text" id="providerInput" placeholder="选择或搜索服务商" autocomplete="off">
-      <button class="pick-btn" id="pickProvider" type="button">更多</button>
+      <button class="icon-btn icon-sm" id="pickProvider" type="button" title="更多服务商" aria-label="更多服务商"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
+      <button class="icon-btn icon-sm" id="refreshCatalog" type="button" title="刷新服务商目录" aria-label="刷新目录"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
       <div class="dropdown" id="providerDrop" hidden></div>
     </div>
   </div>
@@ -37,26 +35,23 @@
   </div>
 
   <div class="field">
-    <label>模型（可搜索选择，也可手动输入）</label>
+    <label>模型 <span id="modelBadges" class="model-badges-inline" hidden></span></label>
     <div class="select-wrap">
       <input type="text" id="model" placeholder="选择或填写模型编码" autocomplete="off">
-      <button class="pick-btn" id="pickModel" type="button">更多</button>
+      <button class="icon-btn icon-sm" id="pickModel" type="button" title="更多模型" aria-label="更多模型"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
       <div class="dropdown" id="modelDrop" hidden></div>
     </div>
     <div class="btn-row">
-      <button class="pick-btn" id="refreshModels" type="button" title="从上游实时拉取模型列表">拉取列表</button>
-      <button class="pick-btn" id="pingModel" type="button" title="用一句最小请求探测当前模型是否可用">Ping</button>
-      <span id="pingNote" class="ping-note" hidden></span>
+      <button class="icon-btn icon-sm" id="refreshModels" type="button" title="从上游实时拉取模型列表" aria-label="拉取模型列表"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 21h16"/></svg></button>
+      <button class="icon-btn icon-sm" id="pingModel" type="button" title="用一句最小请求探测当前模型是否可用" aria-label="Ping 探活"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg></button>
     </div>
-    <div id="modelBadges" class="model-badges" hidden></div>
-    <div id="modelNote" class="model-note" hidden></div>
   </div>
 
   <div class="field">
     <label>API Key</label>
     <div class="row">
       <input type="password" id="key" placeholder="粘贴 API Key" autocomplete="off">
-      <button class="icon-btn" id="toggleKey" type="button" title="显示/隐藏">👁</button>
+      <button class="icon-btn" id="toggleKey" type="button" title="显示/隐藏" aria-label="显示或隐藏 Key"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button>
     </div>
   </div>
 
@@ -71,7 +66,10 @@
   </div>
 
   <details class="adv-fold" id="advFold">
-    <summary>高级请求</summary>
+    <summary>
+      <span class="adv-summary-title">高级请求</span>
+      <button class="icon-btn icon-sm adv-reset" id="advReset" type="button" title="恢复默认" aria-label="恢复默认"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 2.64-6.36"/><path d="M3 4v5h5"/></svg></button>
+    </summary>
     <div class="adv-body">
       <div class="adv-section">
         <div class="adv-section-title">请求头</div>
@@ -96,15 +94,11 @@
     </div>
   </details>
 
-  <div class="stats">
-    <div class="item"><span class="num" id="statRounds">0</span><span class="lbl">对话轮数</span></div>
-    <div class="item"><span class="num" id="statTokens">0</span><span class="lbl">累计 tokens</span></div>
-  </div>
-
-  <div class="row">
+  <div class="row footer-row">
     <button class="ghost" id="toggleDebug" type="button" title="打开 / 关闭右侧调试报文面板">调试面板</button>
     <button class="ghost" id="clearChat" type="button">清空对话</button>
     <button class="ghost" id="exportCsv" type="button">导出 CSV</button>
+    <span id="statLine" class="stat-line">0 轮 · 0 tokens</span>
   </div>
 </aside>
 
@@ -125,7 +119,7 @@
       <button id="send" type="button">发送</button>
       <button id="stop" type="button" class="danger" disabled>停止</button>
     </div>
-    <div class="hint">接口走相对路径 /api/chat 由 Worker 转发；目录来自 models.dev，缓存于浏览器本地，可点「刷新」拉取最新。</div>
+    <div class="hint">接口走相对路径 /api/chat 由 Worker 转发；目录来自 models.dev，缓存于浏览器本地，可点刷新图标拉取最新。</div>
   </div>
 </main>
 

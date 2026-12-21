@@ -45,6 +45,16 @@ function modelBadgesHtml(m) {
 const $ = (id) => document.getElementById(id);
 const chatEl = $("chat");
 
+// 统一轻提示状态行：只保留最后一条；kind ∈ ok / warn / err / info；空文案则隐藏
+function setStatus(kind, text) {
+  const el = $("statusLine");
+  if (!el) return;
+  if (!text) { el.hidden = true; el.textContent = ""; el.className = "status-line"; return; }
+  el.hidden = false;
+  el.className = "status-line" + (kind ? " " + kind : "");
+  el.textContent = text;
+}
+
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
@@ -194,6 +204,7 @@ const state = {
   modalMode: "provider", // provider | model
   liveModels: null,      // 上游实时模型 id 列表；null=未拉取/失败回退目录，[]=成功但为空
   liveNote: "",          // 实时拉取状态文案
+  liveNoteKind: "info",  // 实时拉取状态类别 ok / warn / err / info
   debugRecords: [],      // 调试报文记录（会话内存，不写 localStorage，刷新即清空）
   debugPanel: { open: false, index: -1, width: 380, view: "agg", reqView: "agg" }, // view/reqView: agg | raw
 };
@@ -273,15 +284,12 @@ async function waitCatalog() {
 
 function renderCatalogStatus() {
   const c = state.catalog;
-  const el = $("catalogState");
-  el.className = "cs-text " + c.state;
-  let text;
-  if (c.state === "loading") text = "正在更新服务商目录…";
-  else if (c.state === "online") text = `已加载 ${c.count} 家 · 更新于 ${c.updatedAt || "-"}`;
-  else if (c.state === "cached") text = `本地缓存 · ${c.count} 家 · 更新于 ${c.updatedAt || "-"}`;
-  else text = c.message || "目录暂不可用";
-  el.textContent = text;
-  el.title = c.message || "";
+  let kind, text;
+  if (c.state === "loading") { kind = "info"; text = "正在更新服务商目录…"; }
+  else if (c.state === "online") { kind = "ok"; text = `已加载 ${c.count} 家 · 更新于 ${c.updatedAt || "-"}`; }
+  else if (c.state === "cached") { kind = "warn"; text = `本地缓存 · ${c.count} 家 · 更新于 ${c.updatedAt || "-"}`; }
+  else { kind = "err"; text = c.message || "目录暂不可用"; }
+  setStatus(kind, text);
 }
 
 // ===== 同款自定义下拉浮层 =====
@@ -571,19 +579,18 @@ function renderModelBadges() {
 }
 
 function renderModelNote() {
-  const el = $("modelNote");
-  if (!el) return;
-  el.textContent = state.liveNote || "";
-  el.hidden = !state.liveNote;
+  if (!state.liveNote) return; // 无实时备注不动状态行，避免清空上一条有效提示
+  setStatus(state.liveNoteKind, state.liveNote);
 }
 
 async function fetchLiveModels() {
   const base = $("base").value.trim();
-  if (!base) { alert("请先填写 Base URL"); return; }
+  if (!base) { setStatus("err", "缺 Base URL"); return; }
   const key = $("key").value.trim();
-  if (!key) { alert("请先填写 API Key"); return; }
+  if (!key) { setStatus("err", "缺 API Key"); return; }
   const btn = $("refreshModels");
   if (btn) btn.disabled = true;
+  state.liveNoteKind = "info";
   state.liveNote = "正在拉取…";
   renderModelNote();
   try {
@@ -594,6 +601,7 @@ async function fetchLiveModels() {
     });
     if (!resp.ok) {
       state.liveModels = null;
+      state.liveNoteKind = "err";
       state.liveNote = `实时拉取失败（HTTP ${resp.status}），已用目录`;
     } else {
       const data = await resp.json();
@@ -602,10 +610,12 @@ async function fetchLiveModels() {
         : Array.isArray(data) ? data : [];
       const ids = list.map((x) => (typeof x === "string" ? x : x?.id)).filter(Boolean).map(String);
       state.liveModels = ids;
+      state.liveNoteKind = "ok";
       state.liveNote = `实时 ${ids.length} 个模型`;
     }
   } catch (e) {
     state.liveModels = null;
+    state.liveNoteKind = "err";
     state.liveNote = "实时拉取失败（网络），已用目录";
   }
   if (btn) btn.disabled = false;
@@ -638,16 +648,12 @@ async function readPingAnswer(resp) {
 }
 
 function setPingNote(kind, text) {
-  const note = $("pingNote");
-  if (!note) return;
-  note.hidden = false;
-  note.className = "ping-note" + (kind ? " " + kind : "");
-  note.textContent = text;
+  const k = kind === "err" ? "err" : kind === "ok" ? "ok" : "info";
+  setStatus(k, text);
 }
 
 function clearPingNote() {
-  const note = $("pingNote");
-  if (note) { note.hidden = true; note.textContent = ""; note.className = "ping-note"; }
+  // 状态行为全局单条提示，不在切换模型时主动清空，避免覆盖其它最新提示
 }
 
 async function pingModel() {
@@ -776,11 +782,12 @@ function addHeaderRow(name, value) {
   const row = document.createElement("div");
   row.className = "adv-hdr-row";
   const n = document.createElement("input");
-  n.className = "adv-h-name"; n.placeholder = "头名称"; n.value = name || ""; n.autocomplete = "off";
+  n.type = "text"; n.className = "adv-h-name"; n.placeholder = "头名称"; n.value = name || ""; n.autocomplete = "off";
   const v = document.createElement("input");
-  v.className = "adv-h-value"; v.placeholder = "值"; v.value = value || ""; v.autocomplete = "off";
+  v.type = "text"; v.className = "adv-h-value"; v.placeholder = "值"; v.value = value || ""; v.autocomplete = "off";
   const del = document.createElement("button");
-  del.className = "icon-btn adv-h-del"; del.type = "button"; del.textContent = "✕"; del.title = "删除";
+  del.className = "icon-btn icon-sm adv-h-del"; del.type = "button"; del.title = "删除"; del.setAttribute("aria-label", "删除请求头");
+  del.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
   del.addEventListener("click", () => { row.remove(); savePrefs(); });
   row.appendChild(n); row.appendChild(v); row.appendChild(del);
   $("advHeaders").appendChild(row);
@@ -1463,8 +1470,8 @@ function exportCsv() {
 }
 
 function updateStats() {
-  $("statRounds").textContent = state.messages.filter((m) => m.role === "assistant").length;
-  $("statTokens").textContent = state.totalTokens;
+  const rounds = state.messages.filter((m) => m.role === "assistant").length;
+  $("statLine").textContent = `${rounds} 轮 · ${state.totalTokens} tokens`;
 }
 
 function friendlyErrorText(status, raw) {
@@ -1603,10 +1610,10 @@ async function sendMessage(text, images) {
   const base = $("base").value.trim();
   const model = (state.modelId || $("model").value).trim();
 
-  if (!key) { alert("请先填写 API Key"); return; }
-  if (!base) { alert("请填写 Base URL"); return; }
-  if (!model) { alert("请选择或填写模型编码"); return; }
-  if (!isChatModel(currentModelObj())) { alert("该模型为音频/视频等非对话接口，当前工具不支持测试"); return; }
+  if (!key) { setStatus("err", "请先填写 API Key"); return; }
+  if (!base) { setStatus("err", "请填写 Base URL"); return; }
+  if (!model) { setStatus("err", "请选择或填写模型编码"); return; }
+  if (!isChatModel(currentModelObj())) { setStatus("err", "该模型为音频/视频等非对话接口，当前工具不支持测试"); return; }
 
   const userMsg = { role: "user", content: text, images };
   state.messages.push(userMsg);
@@ -1941,6 +1948,34 @@ $("advAddHeader").addEventListener("click", () => { addHeaderRow(); savePrefs();
   $(id).addEventListener("input", savePrefs);
 });
 $("advHeaders").addEventListener("input", savePrefs);
+
+// 高级请求：恢复默认（二次确认），清空当前服务商全部高级配置并删除已存记忆
+const advResetBtn = $("advReset");
+if (advResetBtn) {
+  let resetArmed = false, resetTimer = null;
+  const disarmReset = () => {
+    resetArmed = false;
+    advResetBtn.classList.remove("armed");
+    advResetBtn.title = "恢复默认";
+    if (resetTimer) { clearTimeout(resetTimer); resetTimer = null; }
+  };
+  advResetBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!resetArmed) {
+      resetArmed = true;
+      advResetBtn.classList.add("armed");
+      advResetBtn.title = "再次点击确认清空高级设置";
+      resetTimer = setTimeout(disarmReset, 2500);
+      return;
+    }
+    disarmReset();
+    const id = state.provider?.id;
+    if (id) delete state.advStore[id];
+    renderAdvForm({ headers: [], params: {}, rawText: "" });
+    savePrefs();
+    setStatus("ok", "高级设置已恢复默认");
+  });
+}
 // 模型手填：同步 id 并过滤浮层
 $("model").addEventListener("input", () => {
   state.modelId = $("model").value.trim();
