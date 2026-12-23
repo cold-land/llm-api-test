@@ -11,9 +11,10 @@
 </head>
 <body>
 
-<aside>
+<aside id="sidebar">
+  <div class="aside-drag" id="asideDrag" title="拖拽调整宽度"></div>
   <div class="brand">
-    <h1>LLM API Test <span class="ver">v0.3.7</span></h1>
+    <h1>LLM API Test <span class="ver">v0.3.8</span></h1>
     <div class="sub">OpenAI 兼容 · Workers 转发 · 流式对话</div>
   </div>
 
@@ -44,15 +45,6 @@
     <div class="btn-row">
       <button class="icon-btn icon-sm" id="refreshModels" type="button" title="从上游实时拉取模型列表" aria-label="拉取模型列表"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 21h16"/></svg></button>
       <button class="icon-btn icon-sm" id="pingModel" type="button" title="用一句最小请求探测当前模型是否可用" aria-label="Ping 探活"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg></button>
-      <button class="icon-btn icon-sm" id="batchPing" type="button" title="批量 Ping：逐个探测当前服务商的在线模型" aria-label="批量 Ping"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="5" r="1.3" fill="currentColor" stroke="none"/><circle cx="4.5" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="4.5" cy="19" r="1.3" fill="currentColor" stroke="none"/><path d="M9 5h11"/><path d="M9 12h11"/><path d="M9 19h11"/></svg></button>
-    </div>
-    <div class="dropdown batch-panel" id="batchDrop" hidden>
-      <div class="batch-head">
-        <span class="batch-title">批量 Ping</span>
-        <span class="batch-progress" id="batchProgress">0 / 0</span>
-        <button class="icon-btn icon-sm batch-close" id="batchClose" type="button" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-      </div>
-      <div class="batch-list" id="batchList"></div>
     </div>
   </div>
 
@@ -105,6 +97,7 @@
 
   <div class="row footer-row">
     <button class="ghost" id="toggleDebug" type="button" title="打开 / 关闭右侧调试报文面板">调试面板</button>
+    <button class="ghost" id="batchPing" type="button" title="打开批量 Ping 面板，逐个探测当前服务商的在线模型">批量 Ping</button>
     <button class="ghost" id="clearChat" type="button">清空对话</button>
     <button class="ghost" id="exportCsv" type="button">导出 CSV</button>
     <span id="statLine" class="stat-line">0 轮 · 0 tokens</span>
@@ -136,13 +129,21 @@
 <aside id="debugPanel" class="debug-panel" hidden>
   <div class="debug-drag" id="debugDrag" title="拖拽调整宽度"></div>
   <div class="debug-head">
-    <span class="debug-title">调试报文</span>
-    <span class="debug-count" id="debugCount"></span>
-    <div class="debug-head-actions">
+    <div class="debug-tabs">
+      <button class="dbg-tab" id="tabRec" type="button">报文</button>
+      <button class="dbg-tab" id="tabBatch" type="button">批量 Ping</button>
+    </div>
+    <div class="debug-head-actions" id="debugNav">
+      <span class="debug-count" id="debugCount"></span>
       <button class="pick-btn" id="debugPrev" type="button" title="上一条报文">‹</button>
       <button class="pick-btn" id="debugNext" type="button" title="下一条报文">›</button>
-      <button class="pick-btn" id="debugClose" type="button" title="关闭面板">✕</button>
     </div>
+    <div class="batch-head-actions" id="batchHead" hidden>
+      <span class="batch-progress" id="batchProgress">0 / 0</span>
+      <button class="pick-btn" id="batchStart" type="button">开始探测</button>
+      <button class="pick-btn" id="batchClear" type="button">清空</button>
+    </div>
+    <button class="pick-btn" id="debugClose" type="button" title="关闭面板">✕</button>
   </div>
   <div class="debug-body" id="debugBody"></div>
 </aside>

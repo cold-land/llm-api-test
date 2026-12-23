@@ -206,8 +206,9 @@ const state = {
   liveNote: "",          // 实时拉取状态文案
   liveNoteKind: "info",  // 实时拉取状态类别 ok / warn / err / info
   debugRecords: [],      // 调试报文记录（会话内存，不写 localStorage，刷新即清空）
-  debugPanel: { open: false, index: -1, width: 380, view: "agg", reqView: "agg" }, // view/reqView: agg | raw
-  batch: { open: false, running: false, aborted: false, items: [], done: 0, total: 0, controller: null },
+  debugPanel: { open: false, index: -1, width: 380, tab: "rec", view: "agg", reqView: "agg" }, // tab: rec | batch；view/reqView: agg | raw
+  batch: { running: false, aborted: false, items: [], done: 0, total: 0, controller: null },
+  asideWidth: 320,       // 左栏宽度（持久化到偏好）
 };
 
 // ===== 目录加载（浏览器 localStorage 缓存 + 后端快照）=====
@@ -364,7 +365,7 @@ function renderModelDrop(q) {
   }
 }
 
-function closeDrops() { $("providerDrop").hidden = true; $("modelDrop").hidden = true; closeBatchDrop(); }
+function closeDrops() { $("providerDrop").hidden = true; $("modelDrop").hidden = true; }
 
 function findProvider(id) {
   return state.providers.find((p) => p.id === id);
@@ -682,10 +683,13 @@ async function probeOnce(modelId, key, base, externalSignal) {
     const secs = ((performance.now() - start) / 1000).toFixed(2);
     const raw = await resp.text();
     if (!resp.ok) {
-      return { ok: false, secs, detail: friendlyErrorText(resp.status, raw) || `HTTP ${resp.status}`, status: String(resp.status), raw };
+      const detail = friendlyErrorText(resp.status, raw) || `HTTP ${resp.status}`;
+      const head = detail.includes("：") ? detail.split("：")[0] : detail;
+      return { ok: false, secs, detail, head, status: String(resp.status), raw };
     }
     const answer = parsePingAnswer(raw);
-    return { ok: true, secs, detail: answer ? `${secs}s · ${answer.slice(0, 20)}` : `${secs}s`, status: "200", raw };
+    const detail = answer ? `${secs}s · ${answer.slice(0, 20)}` : `${secs}s`;
+    return { ok: true, secs, detail, head: detail, status: "200", raw };
   } catch (e) {
     const aborted = e?.name === "AbortError";
     const reason = aborted ? `超时（${PING_TIMEOUT_MS / 1000}s）` : ("网络错误：" + (e?.message || String(e)));
@@ -735,22 +739,39 @@ async function pingModel() {
   btn.disabled = false;
 }
 
-// ===== 批量 Ping：串行探测当前服务商在线对话模型；结果只进面板，不写调试记录 =====
+// ===== 批量 Ping：串行探测当前服务商在线对话模型；结果进右侧面板「批量 Ping」标签，不写调试记录 =====
 function batchQueue() {
   return buildMergedModels().filter((m) => m.available && isChatModel(m));
 }
 
-function renderBatchPanel() {
-  const list = $("batchList");
-  const prog = $("batchProgress");
+function openBatchTab() {
+  state.debugPanel.open = true;
+  state.debugPanel.tab = "batch";
+  renderDebugPanel();
+}
+
+function batchStartLabel() {
   const b = state.batch;
-  prog.textContent = `${b.done} / ${b.total}`;
-  list.innerHTML = "";
+  if (b.running) return "停止";
+  return b.items.length ? "重新探测" : "开始探测";
+}
+
+function renderBatchHead() {
+  const b = state.batch;
+  const prog = $("batchProgress");
+  const start = $("batchStart");
+  if (prog) prog.textContent = `${b.done} / ${b.total}`;
+  if (start) { start.textContent = batchStartLabel(); start.disabled = false; }
+}
+
+function renderBatchList(container) {
+  const b = state.batch;
+  container.innerHTML = "";
   if (!b.items.length) {
     const e = document.createElement("div");
-    e.className = "batch-empty";
-    e.textContent = "当前服务商没有可探测的在线对话模型";
-    list.appendChild(e);
+    e.className = "dbg-empty";
+    e.textContent = "暂无探测结果。点上方「开始探测」逐个测试当前服务商的在线对话模型。";
+    container.appendChild(e);
     return;
   }
   const order = { ok: 0, busy: 1, pending: 1, err: 2 };
@@ -760,6 +781,9 @@ function renderBatchPanel() {
     if (x.status === "ok" && y.status === "ok") return Number(x.secs) - Number(y.secs);
     return x.name.localeCompare(y.name);
   });
+  const list = document.createElement("div");
+  list.className = "batch-list";
+  container.appendChild(list);
   sorted.forEach((it) => {
     const row = document.createElement("div");
     row.className = "batch-item " + it.status + (state.modelId === it.id ? " active" : "");
@@ -775,13 +799,14 @@ function renderBatchPanel() {
     main.appendChild(badges);
     const res = document.createElement("div");
     res.className = "result";
-    res.textContent = it.status === "pending" ? "待探测" : it.status === "busy" ? "探测中…" : it.detail;
+    const short = it.status === "pending" ? "待探测" : it.status === "busy" ? "探测中…" : (it.head || it.detail);
+    res.textContent = short;
+    if (it.detail && it.detail !== short) res.title = it.detail;
     row.appendChild(main);
     row.appendChild(res);
     row.addEventListener("click", () => {
       if (it.status === "busy") return;
       selectModel(it);
-      closeBatchDrop();
     });
     list.appendChild(row);
   });
@@ -791,7 +816,7 @@ function setBatchBtnRunning(running) {
   const btn = $("batchPing");
   if (!btn) return;
   btn.classList.toggle("running", running);
-  btn.title = running ? "停止批量探测" : "批量 Ping：逐个探测当前服务商的在线模型";
+  btn.title = running ? "批量探测进行中（点此查看）" : "打开批量 Ping 面板，逐个探测当前服务商的在线模型";
 }
 
 async function runBatchPing() {
@@ -802,22 +827,21 @@ async function runBatchPing() {
   const queue = batchQueue();
   if (!queue.length) { setStatus("err", "没有可探测的在线对话模型"); return; }
 
-  closeDrops();
   const b = state.batch;
-  b.open = true; b.running = true; b.aborted = false;
+  b.running = true; b.aborted = false;
   b.items = queue.map((m) => ({
     id: m.id, name: m.name || m.id, modalities: m.modalities, reasoning: m.reasoning,
-    status: "pending", secs: null, detail: "",
+    status: "pending", secs: null, detail: "", head: "",
   }));
   b.done = 0; b.total = b.items.length;
-  $("batchDrop").hidden = false;
+  b.controller = null;
+  openBatchTab();
   setBatchBtnRunning(true);
-  renderBatchPanel();
 
   for (const it of b.items) {
     if (b.aborted) break;
     it.status = "busy";
-    renderBatchPanel();
+    renderDebugPanel();
     const ctrl = new AbortController();
     b.controller = ctrl;
     const r = await probeOnce(it.id, key, base, ctrl.signal);
@@ -825,12 +849,14 @@ async function runBatchPing() {
     it.status = r.ok ? "ok" : "err";
     it.secs = r.secs;
     it.detail = r.detail;
+    it.head = r.head || r.detail;
     b.done++;
-    renderBatchPanel();
+    renderDebugPanel();
   }
   b.controller = null;
   b.running = false;
   setBatchBtnRunning(false);
+  renderDebugPanel();
   if (b.aborted) setStatus("info", "批量探测已停止");
 }
 
@@ -841,23 +867,16 @@ function stopBatch() {
   b.controller?.abort();
 }
 
-function closeBatchDrop() {
-  state.batch.open = false;
-  $("batchDrop").hidden = true;
-}
-
 function clearBatch() {
   stopBatch();
   state.batch.running = false;
+  state.batch.aborted = false;
   state.batch.items = [];
   state.batch.done = 0;
   state.batch.total = 0;
-  const list = $("batchList");
-  if (list) list.innerHTML = "";
-  const prog = $("batchProgress");
-  if (prog) prog.textContent = "0 / 0";
+  state.batch.controller = null;
   setBatchBtnRunning(false);
-  closeBatchDrop();
+  renderDebugPanel();
 }
 
 function currentModelLabel() {
@@ -975,6 +994,7 @@ function savePrefs() {
     stream: $("streamToggle").checked,
     keys: state.keys,
     advStore: state.advStore,
+    asideWidth: state.asideWidth,
   };
   localStorage.setItem("llm-api-test-prefs", JSON.stringify(pref));
 }
@@ -984,6 +1004,8 @@ function loadPrefs() {
   try { p = JSON.parse(localStorage.getItem("llm-api-test-prefs") || "{}"); } catch {}
   state.keys = (p.keys && typeof p.keys === "object") ? p.keys : {};
   state.advStore = (p.advStore && typeof p.advStore === "object") ? p.advStore : {};
+  const aw = Number(p.asideWidth);
+  if (aw >= 280 && aw <= 480) state.asideWidth = aw;
   // 兼容旧版：顶层单个 Key 迁移到自定义槽位
   if (p.key && !Object.keys(state.keys).length) state.keys["custom"] = p.key;
   if (p.provider) {
@@ -1409,9 +1431,6 @@ function buildResponseBlock(rec) {
 function renderDebugPanel() {
   const panel = $("debugPanel");
   const body = $("debugBody");
-  const cnt = $("debugCount");
-  const prev = $("debugPrev");
-  const next = $("debugNext");
   if (!panel) return;
   const toggleDebug = $("toggleDebug");
   if (toggleDebug) toggleDebug.classList.toggle("active", state.debugPanel.open);
@@ -1420,6 +1439,25 @@ function renderDebugPanel() {
   panel.hidden = false;
   panel.style.width = state.debugPanel.width + "px";
 
+  const tab = state.debugPanel.tab || "rec";
+  const tabRec = $("tabRec");
+  const tabBatch = $("tabBatch");
+  const nav = $("debugNav");
+  const batchHead = $("batchHead");
+  if (tabRec) tabRec.classList.toggle("active", tab === "rec");
+  if (tabBatch) tabBatch.classList.toggle("active", tab === "batch");
+  if (nav) nav.hidden = tab !== "rec";
+  if (batchHead) batchHead.hidden = tab !== "batch";
+
+  if (tab === "batch") {
+    renderBatchHead();
+    renderBatchList(body);
+    return;
+  }
+
+  const cnt = $("debugCount");
+  const prev = $("debugPrev");
+  const next = $("debugNext");
   const records = state.debugRecords;
   if (!records.length) {
     cnt.textContent = "0/0";
@@ -1464,6 +1502,31 @@ function initDebugDrag() {
   });
   window.addEventListener("mouseup", () => {
     dragging = false; drag.classList.remove("dragging");
+  });
+}
+
+function applyAsideWidth() {
+  const aside = $("sidebar");
+  if (aside) aside.style.width = state.asideWidth + "px";
+}
+
+function initAsideDrag() {
+  const drag = $("asideDrag");
+  const aside = $("sidebar");
+  if (!drag || !aside) return;
+  let startX = 0, startW = 0, dragging = false;
+  drag.addEventListener("mousedown", (e) => {
+    dragging = true; startX = e.clientX; startW = aside.offsetWidth;
+    drag.classList.add("dragging"); e.preventDefault();
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging) return;
+    const w = Math.max(280, Math.min(480, startW + (e.clientX - startX)));
+    aside.style.width = w + "px"; state.asideWidth = w;
+  });
+  window.addEventListener("mouseup", () => {
+    dragging = false; drag.classList.remove("dragging");
+    savePrefs();
   });
 }
 
@@ -2052,12 +2115,18 @@ if (refreshModelsBtn) refreshModelsBtn.addEventListener("click", fetchLiveModels
 const pingBtn = $("pingModel");
 if (pingBtn) pingBtn.addEventListener("click", pingModel);
 const batchBtn = $("batchPing");
-if (batchBtn) batchBtn.addEventListener("click", () => {
+if (batchBtn) batchBtn.addEventListener("click", () => openBatchTab());
+const tabRec = $("tabRec");
+if (tabRec) tabRec.addEventListener("click", () => { state.debugPanel.tab = "rec"; renderDebugPanel(); });
+const tabBatch = $("tabBatch");
+if (tabBatch) tabBatch.addEventListener("click", () => { state.debugPanel.tab = "batch"; renderDebugPanel(); });
+const batchStart = $("batchStart");
+if (batchStart) batchStart.addEventListener("click", () => {
   if (state.batch.running) stopBatch();
   else runBatchPing();
 });
-const batchCloseBtn = $("batchClose");
-if (batchCloseBtn) batchCloseBtn.addEventListener("click", closeBatchDrop);
+const batchClear = $("batchClear");
+if (batchClear) batchClear.addEventListener("click", () => clearBatch());
 const debugPrev = $("debugPrev");
 if (debugPrev) debugPrev.addEventListener("click", () => debugStep(-1));
 const debugNext = $("debugNext");
@@ -2070,6 +2139,8 @@ if (toggleDebug) toggleDebug.addEventListener("click", () => {
   renderDebugPanel();
 });
 initDebugDrag();
+initAsideDrag();
+applyAsideWidth();
 $("modalSearch").addEventListener("input", () => {
   if (state.modalMode === "provider") renderProviderList($("modalSearch").value);
   else renderModelList($("modalSearch").value);
@@ -2153,6 +2224,7 @@ chatEl.addEventListener("drop", (e) => {
 (async function init() {
   await waitCatalog();
   loadPrefs();
+  applyAsideWidth();
   refreshThinkingUI();
   updateStats();
   localStorage.setItem("llm-api-test-busy", "0");

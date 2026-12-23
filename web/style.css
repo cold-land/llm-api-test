@@ -28,7 +28,8 @@
   /* ===== 左栏 ===== */
   aside {
     width: 320px;
-    min-width: 320px;
+    min-width: 280px;
+    max-width: 480px;
     background: var(--bg-2);
     border-right: 1px solid var(--border);
     padding: 18px 16px;
@@ -36,7 +37,13 @@
     flex-direction: column;
     gap: 16px;
     overflow-y: auto;
+    position: relative;
   }
+  .aside-drag {
+    position: absolute; right: 0; top: 0; bottom: 0; width: 5px;
+    cursor: col-resize; z-index: 2;
+  }
+  .aside-drag:hover, .aside-drag.dragging { background: var(--accent); }
   .brand h1 { font-size: 16px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
   .brand .ver { font-size: 11px; color: var(--text-3); border: 1px solid var(--border); border-radius: 6px; padding: 1px 7px; font-weight: 400; }
   .brand .sub { color: var(--text-3); font-size: 12px; margin-top: 3px; }
@@ -92,27 +99,22 @@
   .dropdown .dd-item .badges { display: flex; gap: 4px; align-items: center; font-size: 12px; }
   .dropdown .dd-empty { padding: 14px; text-align: center; color: var(--text-3); font-size: 12px; }
 
-  /* ===== 批量 Ping 面板 ===== */
+  /* ===== 批量 Ping（调试面板「批量 Ping」标签） ===== */
   .field--model { position: relative; }
-  .batch-panel { max-height: 320px; display: flex; flex-direction: column; padding: 0; }
-  .batch-panel[hidden] { display: none; }
-  .batch-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
-  .batch-title { font-size: 12px; color: var(--text-2); }
-  .batch-progress { font-size: 11px; color: var(--text-3); margin-left: auto; }
-  .batch-close { width: 26px; height: 26px; }
-  .batch-list { overflow-y: auto; padding: 4px; }
-  .batch-item { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+  .batch-head-actions { display: flex; gap: 6px; align-items: center; margin-left: auto; }
+  .batch-progress { font-size: 11px; color: var(--text-3); margin-right: auto; white-space: nowrap; }
+  .batch-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding: 2px; }
+  .batch-item { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
   .batch-item:hover { background: var(--panel); }
-  .batch-item .main { flex: 1; min-width: 0; }
+  .batch-item .main { min-width: 0; }
   .batch-item .name { font-size: 13px; color: var(--text); word-break: break-all; }
   .batch-item .badges { display: flex; gap: 4px; align-items: center; font-size: 12px; margin-top: 2px; }
-  .batch-item .result { font-size: 11px; white-space: nowrap; }
+  .batch-item .result { font-size: 11px; color: var(--text-3); overflow-wrap: anywhere; }
   .batch-item.ok .result { color: var(--ok); }
   .batch-item.err .result { color: var(--danger); }
   .batch-item.busy .result, .batch-item.pending .result { color: var(--text-3); }
   .batch-item.active { background: var(--user-bubble); }
-  .batch-empty { padding: 14px; text-align: center; color: var(--text-3); font-size: 12px; }
-  .icon-btn.running { border-color: var(--accent); color: var(--accent); }
+  .icon-btn.running, .ghost.running { border-color: var(--accent); color: var(--accent); }
 
   button {
     background: var(--accent);
@@ -322,7 +324,8 @@
 
   @media (max-width: 860px) {
     body { flex-direction: column; overflow: auto; }
-    aside { width: 100%; min-width: 0; border-right: none; border-bottom: 1px solid var(--border); }
+    aside { width: 100% !important; min-width: 0; border-right: none; border-bottom: 1px solid var(--border); }
+    .aside-drag { display: none; }
   }
 
 /* 模型操作按钮行：拉取列表 / Ping 图标 */
@@ -351,12 +354,16 @@
 }
 .debug-drag:hover, .debug-drag.dragging { background: var(--accent); }
 .debug-head {
-  display: flex; align-items: center; gap: 8px;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 12px 12px 10px; border-bottom: 1px solid var(--border);
 }
-.debug-title { font-size: 13px; font-weight: 600; }
+.debug-tabs { display: flex; gap: 4px; }
+.dbg-tab { background: transparent; border: 1px solid transparent; color: var(--text-3); padding: 5px 10px; font-size: 12px; border-radius: var(--radius); }
+.dbg-tab:hover { color: var(--text); }
+.dbg-tab.active { background: var(--panel-2); border-color: var(--border); color: var(--text); }
 .debug-count { font-size: 11px; color: var(--text-3); flex: 1; }
-.debug-head-actions { display: flex; gap: 6px; }
+.debug-head-actions { display: flex; gap: 6px; margin-left: auto; }
+.debug-head-actions[hidden], .batch-head-actions[hidden] { display: none; }
 .debug-body {
   flex: 1; overflow: hidden; padding: 12px;
   display: flex; flex-direction: column; gap: 12px;

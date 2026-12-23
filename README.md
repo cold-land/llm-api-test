@@ -1,4 +1,4 @@
-# LLM API Test · v0.3.7 · Cloudflare Workers 版
+# LLM API Test · v0.3.8 · Cloudflare Workers 版
 
 OpenAI 兼容协议的 API 调用/测试工具：深色单页静态前端 + 纯 JS Worker 后端，部署在 Cloudflare Workers Static Assets 上。支持流式/非流式对话、多模态图片输入、代码语法高亮、音视频与 PDF 输出预览、耗时与 tokens 统计、指标中英对照与 CSV 复制/导出、多服务商目录检索、上游实时模型列表核验。
 
