@@ -207,6 +207,7 @@ const state = {
   liveNoteKind: "info",  // 实时拉取状态类别 ok / warn / err / info
   debugRecords: [],      // 调试报文记录（会话内存，不写 localStorage，刷新即清空）
   debugPanel: { open: false, index: -1, width: 380, view: "agg", reqView: "agg" }, // view/reqView: agg | raw
+  batch: { open: false, running: false, aborted: false, items: [], done: 0, total: 0, controller: null },
 };
 
 // ===== 目录加载（浏览器 localStorage 缓存 + 后端快照）=====
@@ -363,7 +364,7 @@ function renderModelDrop(q) {
   }
 }
 
-function closeDrops() { $("providerDrop").hidden = true; $("modelDrop").hidden = true; }
+function closeDrops() { $("providerDrop").hidden = true; $("modelDrop").hidden = true; closeBatchDrop(); }
 
 function findProvider(id) {
   return state.providers.find((p) => p.id === id);
@@ -436,6 +437,7 @@ function rememberCurrentKey() {
 function selectProvider(p) {
   rememberCurrentKey();
   rememberCurrentAdv();
+  clearBatch();
   state.provider = p;
   $("providerInput").value = p.name;
   $("base").value = p.baseUrl || "";
@@ -656,6 +658,43 @@ function clearPingNote() {
   // 状态行为全局单条提示，不在切换模型时主动清空，避免覆盖其它最新提示
 }
 
+// 探测单个模型：最小请求，返回 { ok, secs, detail, status, raw }；不写调试记录
+async function probeOnce(modelId, key, base, externalSignal) {
+  let ctrl = null;
+  let signal = externalSignal;
+  if (!signal) { ctrl = new AbortController(); signal = ctrl.signal; }
+  const timer = setTimeout(() => ctrl?.abort(), PING_TIMEOUT_MS);
+  const start = performance.now();
+  const payload = {
+    key, base, model: modelId,
+    messages: [{ role: "user", content: "Reply with a single word: ok" }],
+    stream: false,
+    max_tokens: 16,
+    thinking: { type: "disabled" },
+  };
+  try {
+    const resp = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify(payload),
+    });
+    const secs = ((performance.now() - start) / 1000).toFixed(2);
+    const raw = await resp.text();
+    if (!resp.ok) {
+      return { ok: false, secs, detail: friendlyErrorText(resp.status, raw) || `HTTP ${resp.status}`, status: String(resp.status), raw };
+    }
+    const answer = parsePingAnswer(raw);
+    return { ok: true, secs, detail: answer ? `${secs}s · ${answer.slice(0, 20)}` : `${secs}s`, status: "200", raw };
+  } catch (e) {
+    const aborted = e?.name === "AbortError";
+    const reason = aborted ? `超时（${PING_TIMEOUT_MS / 1000}s）` : ("网络错误：" + (e?.message || String(e)));
+    return { ok: false, secs: ((performance.now() - start) / 1000).toFixed(2), detail: reason, status: aborted ? "aborted" : "error", raw: "" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function pingModel() {
   const base = $("base").value.trim();
   const key = $("key").value.trim();
@@ -685,35 +724,140 @@ async function pingModel() {
     });
   };
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), PING_TIMEOUT_MS);
-  const start = performance.now();
-  try {
-    const resp = await fetch("/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify(pingPayload),
-    });
-    const secs = ((performance.now() - start) / 1000).toFixed(2);
-    if (!resp.ok) {
-      const raw = await resp.text();
-      setPingNote("err", friendlyErrorText(resp.status, raw) || `HTTP ${resp.status}`);
-      recordPing(String(resp.status), raw);
-    } else {
-      const raw = await resp.text();
-      const answer = parsePingAnswer(raw);
-      setPingNote("ok", answer ? `可用 · ${secs}s · ${answer.slice(0, 20)}` : `可用 · ${secs}s`);
-      recordPing("200", raw);
-    }
-  } catch (e) {
-    const reason = e?.name === "AbortError" ? `超时（${PING_TIMEOUT_MS / 1000}s）` : ("网络错误：" + (e?.message || String(e)));
-    setPingNote("err", reason);
-    recordPing(e?.name === "AbortError" ? "aborted" : "error", e?.message || String(e));
-  } finally {
-    clearTimeout(timer);
-    btn.disabled = false;
+  const r = await probeOnce(model, key, base);
+  if (r.ok) {
+    setPingNote("ok", `可用 · ${r.detail}`);
+    recordPing("200", r.raw);
+  } else {
+    setPingNote("err", r.detail);
+    recordPing(r.status, r.raw);
   }
+  btn.disabled = false;
+}
+
+// ===== 批量 Ping：串行探测当前服务商在线对话模型；结果只进面板，不写调试记录 =====
+function batchQueue() {
+  return buildMergedModels().filter((m) => m.available && isChatModel(m));
+}
+
+function renderBatchPanel() {
+  const list = $("batchList");
+  const prog = $("batchProgress");
+  const b = state.batch;
+  prog.textContent = `${b.done} / ${b.total}`;
+  list.innerHTML = "";
+  if (!b.items.length) {
+    const e = document.createElement("div");
+    e.className = "batch-empty";
+    e.textContent = "当前服务商没有可探测的在线对话模型";
+    list.appendChild(e);
+    return;
+  }
+  const order = { ok: 0, busy: 1, pending: 1, err: 2 };
+  const sorted = [...b.items].sort((x, y) => {
+    const o = order[x.status] - order[y.status];
+    if (o !== 0) return o;
+    if (x.status === "ok" && y.status === "ok") return Number(x.secs) - Number(y.secs);
+    return x.name.localeCompare(y.name);
+  });
+  sorted.forEach((it) => {
+    const row = document.createElement("div");
+    row.className = "batch-item " + it.status + (state.modelId === it.id ? " active" : "");
+    const main = document.createElement("div");
+    main.className = "main";
+    const name = document.createElement("div");
+    name.className = "name";
+    name.textContent = it.name;
+    const badges = document.createElement("div");
+    badges.className = "badges";
+    badges.innerHTML = modelBadgesHtml(it);
+    main.appendChild(name);
+    main.appendChild(badges);
+    const res = document.createElement("div");
+    res.className = "result";
+    res.textContent = it.status === "pending" ? "待探测" : it.status === "busy" ? "探测中…" : it.detail;
+    row.appendChild(main);
+    row.appendChild(res);
+    row.addEventListener("click", () => {
+      if (it.status === "busy") return;
+      selectModel(it);
+      closeBatchDrop();
+    });
+    list.appendChild(row);
+  });
+}
+
+function setBatchBtnRunning(running) {
+  const btn = $("batchPing");
+  if (!btn) return;
+  btn.classList.toggle("running", running);
+  btn.title = running ? "停止批量探测" : "批量 Ping：逐个探测当前服务商的在线模型";
+}
+
+async function runBatchPing() {
+  const base = $("base").value.trim();
+  const key = $("key").value.trim();
+  if (!base) { setStatus("err", "缺 Base URL"); return; }
+  if (!key) { setStatus("err", "缺 API Key"); return; }
+  const queue = batchQueue();
+  if (!queue.length) { setStatus("err", "没有可探测的在线对话模型"); return; }
+
+  closeDrops();
+  const b = state.batch;
+  b.open = true; b.running = true; b.aborted = false;
+  b.items = queue.map((m) => ({
+    id: m.id, name: m.name || m.id, modalities: m.modalities, reasoning: m.reasoning,
+    status: "pending", secs: null, detail: "",
+  }));
+  b.done = 0; b.total = b.items.length;
+  $("batchDrop").hidden = false;
+  setBatchBtnRunning(true);
+  renderBatchPanel();
+
+  for (const it of b.items) {
+    if (b.aborted) break;
+    it.status = "busy";
+    renderBatchPanel();
+    const ctrl = new AbortController();
+    b.controller = ctrl;
+    const r = await probeOnce(it.id, key, base, ctrl.signal);
+    if (b.aborted) break; // 中止 / 切换服务商后，不再回写已取消的探测结果
+    it.status = r.ok ? "ok" : "err";
+    it.secs = r.secs;
+    it.detail = r.detail;
+    b.done++;
+    renderBatchPanel();
+  }
+  b.controller = null;
+  b.running = false;
+  setBatchBtnRunning(false);
+  if (b.aborted) setStatus("info", "批量探测已停止");
+}
+
+function stopBatch() {
+  const b = state.batch;
+  if (!b.running) return;
+  b.aborted = true;
+  b.controller?.abort();
+}
+
+function closeBatchDrop() {
+  state.batch.open = false;
+  $("batchDrop").hidden = true;
+}
+
+function clearBatch() {
+  stopBatch();
+  state.batch.running = false;
+  state.batch.items = [];
+  state.batch.done = 0;
+  state.batch.total = 0;
+  const list = $("batchList");
+  if (list) list.innerHTML = "";
+  const prog = $("batchProgress");
+  if (prog) prog.textContent = "0 / 0";
+  setBatchBtnRunning(false);
+  closeBatchDrop();
 }
 
 function currentModelLabel() {
@@ -1867,7 +2011,7 @@ $("pickModel").addEventListener("click", openModelModal);
 $("providerInput").addEventListener("focus", () => { closeDrops(); renderProviderDrop(""); $("providerDrop").hidden = false; });
 $("providerInput").addEventListener("input", () => { closeDrops(); renderProviderDrop($("providerInput").value); $("providerDrop").hidden = false; });
 $("model").addEventListener("focus", () => { closeDrops(); renderModelDrop(""); $("modelDrop").hidden = false; });
-document.addEventListener("click", (e) => { if (!e.target.closest(".select-wrap")) closeDrops(); });
+document.addEventListener("click", (e) => { if (!e.target.closest(".select-wrap") && !e.target.closest(".field--model")) closeDrops(); });
 $("refreshCatalog").addEventListener("click", async () => {
   const btn = $("refreshCatalog");
   btn.disabled = true;
@@ -1907,6 +2051,13 @@ const refreshModelsBtn = $("refreshModels");
 if (refreshModelsBtn) refreshModelsBtn.addEventListener("click", fetchLiveModels);
 const pingBtn = $("pingModel");
 if (pingBtn) pingBtn.addEventListener("click", pingModel);
+const batchBtn = $("batchPing");
+if (batchBtn) batchBtn.addEventListener("click", () => {
+  if (state.batch.running) stopBatch();
+  else runBatchPing();
+});
+const batchCloseBtn = $("batchClose");
+if (batchCloseBtn) batchCloseBtn.addEventListener("click", closeBatchDrop);
 const debugPrev = $("debugPrev");
 if (debugPrev) debugPrev.addEventListener("click", () => debugStep(-1));
 const debugNext = $("debugNext");
